@@ -204,19 +204,21 @@ O `brand` "Conta Azul - Pesquisas" provavelmente corresponde às pesquisas de NP
 
 Retorna as Conversas do Intercom encerradas nos últimos 30 dias em que o Fin participou, com a transcrição montada a partir dos eventos do Intercom. Assim cobre também os 36% que a tabela concatenada perde (item 1).
 
-**Versão 2 (2026-12-03), com o que a V2/V3 mostrou:**
+**Versão 3 (2026-12-03), proposta para nova revisão da amostra de até 100 Conversas:**
 
 - a transcrição exclui as partes que o cliente não vê (`note`, `conversation_summary`, `merged_primary_conversation` e `close`);
-- saem as conversas de teste do Intercom ("Preview User");
+- saem as conversas de teste do Intercom ("Preview User" ou mensagem do bot contendo "Isso é só uma prévia"; filtro adicional a revisar após a V11);
 - saem as respostas a pesquisa de NPS (confirmado por Caio em 2026-12-03).
+- saem, antes do sorteio, as Conversas em que todas as mensagens do cliente são fragmentos neutros reconhecidos; a regra foi revisada na V10.
 
 As mensagens de workflow ficam como `BOT:`, junto com as do Fin, por decisão de Caio (item 3). A versão 1, executada, diferia só nesses três filtros: ela excluía apenas `note`.
 
 ```sql
 DECLARE inicio DATETIME DEFAULT DATETIME_SUB(CURRENT_DATETIME('America/Sao_Paulo'), INTERVAL 30 DAY);
 
-WITH partes AS (
+WITH RECURSIVE partes AS (
   SELECT
+    id,
     intercom_conversation_id,
     part_type,
     JSON_VALUE(author, '$.type') AS autor_tipo,
@@ -232,7 +234,11 @@ excluidas AS (
   SELECT DISTINCT intercom_conversation_id
   FROM partes
   WHERE intercom_conversation_id IS NOT NULL  -- um id nulo faria o NOT IN abaixo devolver zero linhas
-    AND (autor_nome = 'Preview User' OR corpo LIKE '%Nome da Pesquisa:%')
+    AND (
+      autor_nome = 'Preview User'
+      OR corpo LIKE '%Nome da Pesquisa:%'
+      OR (autor_tipo = 'bot' AND LOWER(corpo) LIKE '%isso é só uma prévia%')
+    )
 ),
 encerramentos AS (
   SELECT intercom_conversation_id, MAX(created_at) AS encerrada_at
@@ -261,6 +267,107 @@ transcricoes AS (
     AND part_type NOT IN ('note', 'conversation_summary', 'merged_primary_conversation', 'close')
   GROUP BY 1
 ),
+partes_com_bot_anterior AS (
+  SELECT
+    *,
+    LAST_VALUE(IF(autor_tipo = 'bot', corpo, NULL) IGNORE NULLS) OVER (
+      PARTITION BY intercom_conversation_id
+      ORDER BY created_at
+      ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+    ) AS bot_anterior
+  FROM partes
+),
+opcoes_menu AS (
+  SELECT
+    TRIM(REGEXP_REPLACE(
+      NORMALIZE_AND_CASEFOLD(REGEXP_REPLACE(corpo, r'<[^>]*>', ''), NFKC),
+      r'^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$',
+      ''
+    )) AS texto_opcao
+  FROM partes_com_bot_anterior
+  WHERE autor_tipo = 'user'
+    AND corpo IS NOT NULL
+    AND REGEXP_CONTAINS(
+      NORMALIZE_AND_CASEFOLD(bot_anterior, NFKC),
+      r'escolha uma das opções abaixo'
+    )
+  GROUP BY texto_opcao
+  HAVING COUNT(*) >= 3
+    AND LENGTH(texto_opcao) <= 80
+    AND texto_opcao != ''
+),
+clientes AS (
+  SELECT
+    id,
+    intercom_conversation_id,
+    corpo,
+    TRIM(NORMALIZE_AND_CASEFOLD(REGEXP_REPLACE(corpo, r'<[^>]*>', ''), NFKC)) AS texto
+  FROM partes
+  WHERE autor_tipo = 'user'
+    AND part_type NOT IN ('note', 'conversation_summary', 'merged_primary_conversation', 'close')
+),
+limpeza AS (
+  SELECT id, texto AS residuo
+  FROM clientes
+  WHERE corpo IS NOT NULL
+  UNION ALL
+  SELECT
+    id,
+    REGEXP_REPLACE(
+      residuo,
+      r'(^|[^\p{L}])(?:id\s*:\s*\p{N}+|d[eê]\s+sua\s+opini[aã]o|preciso\s+de\s+(?:suporte|ajuda)|atendimento\s+humano|falar\s+com\s+(?:um\s+|uma\s+)?(?:atendente|humano)|quero\s+(?:falar\s+com\s+)?(?:um\s+|uma\s+)?(?:atendente|humano|atendimento\s+humano)|j[aá]\s+resolvi|resolvido|tudo\s+(?:certo|bem)|seguir\s+para\s+a\s+fila|outras\s+d[uú]vidas|j[aá]\s+sou\s+cliente|financeiro\s+e\s+bancos|meu\s+plano\s+e\s+pagamento|acesso\s+e\s+usu[aá]rios|vendas,\s*compras,\s*estoque|boa(?:\s+(?:tarde|noite))?|bom\s+dia|ruim|ol[aá]|oi|obrigad[oa]s?|valeu|obg|deu\s+certo|ok|atendente|humano|sim|n[aã]o|\p{N}+)([^\p{L}]|$)',
+      r'\1 \2'
+    )
+  FROM limpeza
+  WHERE REGEXP_REPLACE(
+    residuo,
+    r'(^|[^\p{L}])(?:id\s*:\s*\p{N}+|d[eê]\s+sua\s+opini[aã]o|preciso\s+de\s+(?:suporte|ajuda)|atendimento\s+humano|falar\s+com\s+(?:um\s+|uma\s+)?(?:atendente|humano)|quero\s+(?:falar\s+com\s+)?(?:um\s+|uma\s+)?(?:atendente|humano|atendimento\s+humano)|j[aá]\s+resolvi|resolvido|tudo\s+(?:certo|bem)|seguir\s+para\s+a\s+fila|outras\s+d[uú]vidas|j[aá]\s+sou\s+cliente|financeiro\s+e\s+bancos|meu\s+plano\s+e\s+pagamento|acesso\s+e\s+usu[aá]rios|vendas,\s*compras,\s*estoque|boa(?:\s+(?:tarde|noite))?|bom\s+dia|ruim|ol[aá]|oi|obrigad[oa]s?|valeu|obg|deu\s+certo|ok|atendente|humano|sim|n[aã]o|\p{N}+)([^\p{L}]|$)',
+    r'\1 \2'
+  ) != residuo
+),
+limpeza_final AS (
+  SELECT
+    id,
+    ARRAY_AGG(residuo ORDER BY LENGTH(residuo) LIMIT 1)[OFFSET(0)] AS residuo
+  FROM limpeza
+  GROUP BY id
+),
+residuos AS (
+  SELECT
+    c.*,
+    COALESCE(l.residuo, c.texto) AS residuo,
+    TRIM(REGEXP_REPLACE(
+      COALESCE(l.residuo, c.texto),
+      r'^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$',
+      ''
+    )) AS residuo_opcao
+  FROM clientes c
+  LEFT JOIN limpeza_final l USING (id)
+),
+mensagens AS (
+  SELECT
+    r.*,
+    o.texto_opcao IS NOT NULL AS eh_opcao_menu
+  FROM residuos r
+  LEFT JOIN opcoes_menu o
+    ON r.residuo_opcao = o.texto_opcao
+),
+classificacao AS (
+  SELECT
+    intercom_conversation_id,
+    COUNT(*) > 0 AND COUNTIF(
+      corpo IS NOT NULL AND (
+        corpo = ''
+        OR REGEXP_CONTAINS(corpo, r'<\s*(img|a)(?:\s|/|>)|https?://')
+        OR (
+          REGEXP_CONTAINS(residuo, r'[\p{L}\p{N}]')
+          AND NOT eh_opcao_menu
+        )
+      )
+    ) = 0 AS marcada
+  FROM mensagens
+  GROUP BY 1
+),
 atributos AS (
   SELECT intercom_conversation_id, ai_agent_participated, tags
   FROM `contaazul-ssbi.silver_serve.ingestion_intercom_conversations`
@@ -277,10 +384,12 @@ SELECT
 FROM transcricoes t
 JOIN encerramentos e USING (intercom_conversation_id)
 JOIN atributos a USING (intercom_conversation_id)
+LEFT JOIN classificacao c USING (intercom_conversation_id)
 WHERE a.ai_agent_participated
   AND e.encerrada_at >= inicio
   AND e.encerrada_at >= t.ultima_mensagem_at  -- não foi reaberta depois do último close
   AND t.intercom_conversation_id NOT IN (SELECT intercom_conversation_id FROM excluidas)
+  AND NOT COALESCE(c.marcada, FALSE)  -- excluir sem conteúdo antes do sorteio
 ORDER BY RAND()
 LIMIT 100
 ```
@@ -289,9 +398,9 @@ Aqui o tipo da Conversa vem de haver mensagem de `admin` na conversa, e não da 
 
 **A versão 1 foi executada por Caio em 2026-12-03:** devolveu 100 Conversas, com os dois tipos (`so_fin` e `fin_e_humano`) e as transcrições completas, inclusive das conversas que a tabela concatenada perdia.
 
-**A versão 2 foi executada por Caio em 2026-12-03:** devolveu 100 Conversas, com os dois tipos. Nenhuma transcrição traz "Nome da Pesquisa:", "<b>Question</b>" ou "Clique em Recomeçar", então os filtros funcionaram. O que ainda aparece:
+**A versão 2 foi executada por Caio em 2026-12-03:** devolveu 100 Conversas, com os dois tipos. Nenhuma transcrição traz "Nome da Pesquisa:", "<b>Question</b>" ou "Clique em Recomeçar", então os filtros funcionaram. Na revisão da V10, foi identificada uma conversa de teste cujo autor não é "Preview User"; a query de referência v3 passa a filtrar também a mensagem de prévia descrita abaixo. O que ainda aparece:
 
-- **Cerca de 10 Conversas não têm pergunta para verificar.** Começam com "Boa" ou "Boa 👍", que é a resposta de CSAT de um atendimento anterior abrindo uma Conversa nova, e o Fin só cumprimenta. Também aparecem "Dê sua opinião:: 10" e Conversas que terminam na fila sem resposta humana. Caio decidiu excluí-las antes do sorteio; a regra candidata ainda precisa ser validada (V9).
+- **Cerca de 10 Conversas não têm pergunta para verificar.** Começam com "Boa" ou "Boa 👍", que é a resposta de CSAT de um atendimento anterior abrindo uma Conversa nova, e o Fin só cumprimenta. Também aparecem "Dê sua opinião:: 10" e Conversas que terminam na fila sem resposta humana. Isso motivou a proposta de exclusão antes do sorteio; os resultados da validação estão abaixo.
 - **Chamados offline** ("Chamado offline - Suporte ... ID Conversa Fin") chegam sem tags. São respostas do Fin por e-mail (brand "Fin - Ticket Off") e são válidas.
 - **Nomes de clientes, de atendentes e de empresas não são mascarados.** O mascaramento cobre link, e-mail, CPF, CNPJ e telefone, mas não nomes. Isso vale para o cuidado com LGPD ao guardar ou exibir transcrições.
 - **Há exemplos reais do que o Monitor deve pegar.** Na 215477024867600, o Fin indica o menu "Vendas > Produtos e Serviços", e a cliente responde que essa opção não aparece. Na 215476814786262, o Fin diz "vou encerrar este atendimento" sem resolver nada.
@@ -388,7 +497,7 @@ Rodar no console do BigQuery ou pelo Metabase do Blue, quando o piloto for liber
 
 ### V9: Conversas sem conteúdo para a Verificação (executada em 2026-12-03)
 
-**Decisão de Caio (2026-12-03):** excluir essas Conversas na query de referência, antes de `ORDER BY RAND() LIMIT 100`, mantendo até 100 Conversas com conteúdo. A exclusão ainda não foi incorporada: depende da revisão desta proposta e de uma nova execução da query de referência.
+**Decisão de Caio (2026-12-03):** excluir essas Conversas na query de referência, antes de `ORDER BY RAND() LIMIT 100`, mantendo até 100 Conversas com conteúdo. Na etapa da V9, a exclusão ainda aguardava validação; após a revisão da V10, a regra foi incorporada à versão 3 da query de referência.
 
 **Regra testada:** marcar uma Conversa somente se houver pelo menos uma parte visível do cliente e todas as suas partes visíveis forem textos inteiros reconhecidos como cumprimento ou CSAT, avaliação numérica, agradecimento ou pedido de atendente. A comparação ignora caixa, tags HTML e espaços nas extremidades, e aceita pontuação final limitada. Não busca palavras dentro de textos maiores. As expressões eram deliberadamente restritas.
 
@@ -515,9 +624,9 @@ Na revisão de 20 marcadas, todas eram de fato sem conteúdo: cumprimentos; aval
 
 Dos oito exemplos da issue, quatro foram marcados: 215476773981414, 215476787696144, 215476914591054 e 215476970638182. Os quatro falsos negativos foram 215476838539558 (resposta curta fora da lista), 215476994977642 (avaliação numérica), 215477147855057 (opções de menu e pedido de atendente não listados) e 215477132349514 (mensagem com cumprimento, pedido de suporte e identificador).
 
-**Conclusão:** a V9 não atende ao critério de cobertura. A V10 abaixo testa remoção de fragmentos neutros, ignora partes do cliente com `body` NULL, preserva corpo vazio como conteúdo e acrescenta um diagnóstico dessas partes por `part_type`. As opções de menu frequentes após a mensagem de escolha são inferidas dos dados, além das opções observadas na amostra. A regra não foi incorporada à query de referência; aguarda revisão dos resultados da V10 e nova amostra de até 100 Conversas.
+**Conclusão da etapa V9:** a V9 não atendeu ao critério de cobertura. A V10 testou remoção de fragmentos neutros, ignorou partes do cliente com `body` NULL, preservou corpo vazio como conteúdo e acrescentou um diagnóstico dessas partes por `part_type`. As opções de menu frequentes após a mensagem de escolha foram inferidas dos dados, além das opções observadas na amostra. A revisão posterior da V10 está registrada abaixo.
 
-### V10: remover fragmentos neutros e diagnosticar partes sem corpo (pendente)
+### V10: remover fragmentos neutros e diagnosticar partes sem corpo (executada em 2026-12-03)
 
 **O que cada saída responde:** `total` compara quantas Conversas dos últimos 30 dias seriam marcadas ou não; `amostra` mostra até 20 Conversas aleatórias por grupo; `exemplo_issue` mostra os oito IDs da issue que ainda estiverem no universo. `diagnostico_body_null` conta partes do cliente com `body` NULL por `part_type`. Os trechos das amostras e dos exemplos têm até 2.000 caracteres, podem conter nomes e devem ser revisados apenas no console do BigQuery — não os copie para a issue, o PR ou este documento.
 
@@ -732,7 +841,230 @@ FROM diagnostico_body_null
 ORDER BY tipo, marcada, intercom_conversation_id;
 ```
 
-**Pendente:** Caio executa a V10 no console do BigQuery, revisa as amostras e verifica se os oito exemplos da issue ficaram marcados e se não há falso positivo entre as 20 Conversas marcadas. A saída de diagnóstico confirma quais `part_type` têm partes do cliente com `body` NULL. Não incorporar a regra à query de referência até essa revisão; depois, repetir a amostra de até 100 Conversas e registrar o resultado.
+**Resultado da execução de Caio em 2026-12-03 (últimos 30 dias):**
+
+| Marcada | Conversas |
+| :--- | ---: |
+| Sim | 2.375 |
+| Não | 25.613 |
+
+Foram marcadas 2.375 de 27.988 Conversas (8,5%; a V9 marcou 6,9%). `diagnostico_body_null` não retornou linhas: não houve partes do cliente com `body` NULL nos 60 dias consultados.
+
+Na amostra de 20 marcadas, todas eram sem conteúdo e não houve falso positivo; as opções de menu identificadas a partir dos dados também não causaram falso positivo. Dos oito exemplos da issue, todos foram marcados. Na amostra de 20 não marcadas, dois casos eram sem conteúdo: 215476800433522 (resposta com o nome do cliente) e 215476800564412 (mensagens curtas de encerramento). Também foi encontrada a Conversa de teste 215477093175138, cuja mensagem do bot contém o aviso de prévia sem o autor "Preview User"; a V11 inclui esse texto no filtro de exclusão.
+
+**Decisão de Caio (2026-12-03):** resposta com o nome do cliente continua sendo conteúdo. Muitas Conversas começam com o bot perguntando como prefere chamá-lo, sem que o cliente necessariamente responda com o nome; não haverá tratamento especial para essa pergunta. 215476800433522 é uma limitação conhecida, não um falso negativo a corrigir.
+
+**Conclusão:** a regra da V10 está incorporada à query de referência v3, após remoção das partes com `body` NULL conforme validado. A V11 abaixo acrescenta as frases de encerramento solicitadas e o filtro para Conversas de teste cuja mensagem do bot contém "Isso é só uma prévia".
+
+### V11: validar fragmentos de encerramento e filtro de prévias (pendente)
+
+**Saídas:** iguais às da V10 (`total`, `amostra`, `exemplo_issue`), sem o diagnóstico de partes com `body` NULL. O trecho da transcrição tem até 2.000 caracteres e deve ser revisado somente no console do BigQuery, pois pode conter nomes.
+
+**Critério de revisão:** os oito exemplos originais da issue devem estar marcados, não deve haver falso positivo nas 20 Conversas marcadas e 215476800564412 também deve estar marcada. 215476800433522 permanece como conteúdo conforme decisão de Caio. A CTE `excluidas` remove ainda Conversas cujo bot tenha enviado a mensagem de prévia observada.
+
+```sql
+DECLARE inicio DATETIME DEFAULT DATETIME_SUB(CURRENT_DATETIME('America/Sao_Paulo'), INTERVAL 30 DAY);
+
+WITH RECURSIVE partes AS (
+  SELECT
+    id,
+    intercom_conversation_id,
+    part_type,
+    JSON_VALUE(author, '$.type') AS autor_tipo,
+    JSON_VALUE(author, '$.name') AS autor_nome,
+    REGEXP_REPLACE(body, r'</?p[^>]*>', '') AS corpo,
+    created_at
+  FROM `contaazul-ssbi.silver_serve.ingestion_intercom_conversation_parts`
+  WHERE updated_at >= DATETIME_SUB(inicio, INTERVAL 30 DAY)
+),
+excluidas AS (
+  SELECT DISTINCT intercom_conversation_id
+  FROM partes
+  WHERE intercom_conversation_id IS NOT NULL
+    AND (
+      autor_nome = 'Preview User'
+      OR corpo LIKE '%Nome da Pesquisa:%'
+      OR (autor_tipo = 'bot' AND LOWER(corpo) LIKE '%isso é só uma prévia%')
+    )
+),
+encerramentos AS (
+  SELECT intercom_conversation_id, MAX(created_at) AS encerrada_at
+  FROM partes
+  WHERE part_type = 'close'
+  GROUP BY 1
+),
+transcricoes AS (
+  SELECT
+    intercom_conversation_id,
+    MAX(created_at) AS ultima_mensagem_at,
+    STRING_AGG(
+      CASE autor_tipo
+        WHEN 'user' THEN 'CLIENTE: '
+        WHEN 'bot' THEN 'BOT: '
+        WHEN 'admin' THEN 'ATENDIMENTO HUMANO: '
+        ELSE autor_tipo || ': '
+      END || corpo,
+      '\n' ORDER BY created_at
+    ) AS transcricao
+  FROM partes
+  WHERE corpo IS NOT NULL
+    AND part_type NOT IN ('note', 'conversation_summary', 'merged_primary_conversation', 'close')
+  GROUP BY 1
+),
+partes_com_bot_anterior AS (
+  SELECT
+    *,
+    LAST_VALUE(IF(autor_tipo = 'bot', corpo, NULL) IGNORE NULLS) OVER (
+      PARTITION BY intercom_conversation_id
+      ORDER BY created_at
+      ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+    ) AS bot_anterior
+  FROM partes
+),
+opcoes_menu AS (
+  SELECT
+    TRIM(REGEXP_REPLACE(
+      NORMALIZE_AND_CASEFOLD(REGEXP_REPLACE(corpo, r'<[^>]*>', ''), NFKC),
+      r'^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$',
+      ''
+    )) AS texto_opcao
+  FROM partes_com_bot_anterior
+  WHERE autor_tipo = 'user'
+    AND corpo IS NOT NULL
+    AND REGEXP_CONTAINS(
+      NORMALIZE_AND_CASEFOLD(bot_anterior, NFKC),
+      r'escolha uma das opções abaixo'
+    )
+  GROUP BY texto_opcao
+  HAVING COUNT(*) >= 3
+    AND LENGTH(texto_opcao) <= 80
+    AND texto_opcao != ''
+),
+clientes AS (
+  SELECT
+    id,
+    intercom_conversation_id,
+    corpo,
+    TRIM(NORMALIZE_AND_CASEFOLD(REGEXP_REPLACE(corpo, r'<[^>]*>', ''), NFKC)) AS texto
+  FROM partes
+  WHERE autor_tipo = 'user'
+    AND part_type NOT IN ('note', 'conversation_summary', 'merged_primary_conversation', 'close')
+),
+limpeza AS (
+  SELECT id, texto AS residuo
+  FROM clientes
+  WHERE corpo IS NOT NULL
+  UNION ALL
+  SELECT
+    id,
+    REGEXP_REPLACE(
+      residuo,
+      r'(^|[^\p{L}])(?:id\s*:\s*\p{N}+|d[eê]\s+sua\s+opini[aã]o|preciso\s+de\s+(?:suporte|ajuda)|atendimento\s+humano|falar\s+com\s+(?:um\s+|uma\s+)?(?:atendente|humano)|quero\s+(?:falar\s+com\s+)?(?:um\s+|uma\s+)?(?:atendente|humano|atendimento\s+humano)|j[aá]\s+resolvi|resolvido|tudo\s+(?:certo|bem)|seguir\s+para\s+a\s+fila|outras\s+d[uú]vidas|j[aá]\s+sou\s+cliente|financeiro\s+e\s+bancos|meu\s+plano\s+e\s+pagamento|acesso\s+e\s+usu[aá]rios|vendas,\s*compras,\s*estoque|boa(?:\s+(?:tarde|noite))?|bom\s+dia|ruim|ol[aá]|oi|obrigad[oa]s?|valeu|obg|deu\s+certo|ok|atendente|humano|sim|n[aã]o|\p{N}+)([^\p{L}]|$)',
+      r'\1 \2'
+    )
+  FROM limpeza
+  WHERE REGEXP_REPLACE(
+    residuo,
+    r'(^|[^\p{L}])(?:id\s*:\s*\p{N}+|d[eê]\s+sua\s+opini[aã]o|preciso\s+de\s+(?:suporte|ajuda)|atendimento\s+humano|falar\s+com\s+(?:um\s+|uma\s+)?(?:atendente|humano)|quero\s+(?:falar\s+com\s+)?(?:um\s+|uma\s+)?(?:atendente|humano|atendimento\s+humano)|j[aá]\s+resolvi|resolvido|tudo\s+(?:certo|bem)|seguir\s+para\s+a\s+fila|outras\s+d[uú]vidas|j[aá]\s+sou\s+cliente|financeiro\s+e\s+bancos|meu\s+plano\s+e\s+pagamento|acesso\s+e\s+usu[aá]rios|vendas,\s*compras,\s*estoque|boa(?:\s+(?:tarde|noite))?|bom\s+dia|ruim|ol[aá]|oi|obrigad[oa]s?|valeu|obg|deu\s+certo|ok|atendente|humano|sim|n[aã]o|\p{N}+)([^\p{L}]|$)',
+    r'\1 \2'
+  ) != residuo
+),
+limpeza_final AS (
+  SELECT
+    id,
+    ARRAY_AGG(residuo ORDER BY LENGTH(residuo) LIMIT 1)[OFFSET(0)] AS residuo
+  FROM limpeza
+  GROUP BY id
+),
+residuos AS (
+  SELECT
+    c.*,
+    COALESCE(l.residuo, c.texto) AS residuo,
+    TRIM(REGEXP_REPLACE(
+      COALESCE(l.residuo, c.texto),
+      r'^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$',
+      ''
+    )) AS residuo_opcao
+  FROM clientes c
+  LEFT JOIN limpeza_final l USING (id)
+),
+mensagens AS (
+  SELECT
+    r.*,
+    o.texto_opcao IS NOT NULL AS eh_opcao_menu
+  FROM residuos r
+  LEFT JOIN opcoes_menu o
+    ON r.residuo_opcao = o.texto_opcao
+),
+classificacao AS (
+  SELECT
+    intercom_conversation_id,
+    COUNT(*) > 0 AND COUNTIF(
+      corpo IS NOT NULL AND (
+        corpo = ''
+        OR REGEXP_CONTAINS(corpo, r'<\s*(img|a)(?:\s|/|>)|https?://')
+        OR (
+          REGEXP_CONTAINS(residuo, r'[\p{L}\p{N}]')
+          AND NOT eh_opcao_menu
+        )
+      )
+    ) = 0 AS marcada
+  FROM mensagens
+  GROUP BY 1
+),
+atributos AS (
+  SELECT intercom_conversation_id, ai_agent_participated
+  FROM `contaazul-ssbi.silver_serve.ingestion_intercom_conversations`
+  WHERE updated_at >= DATETIME_SUB(inicio, INTERVAL 30 DAY)
+),
+universo AS (
+  SELECT
+    t.intercom_conversation_id,
+    t.transcricao,
+    COALESCE(c.marcada, FALSE) AS marcada
+  FROM transcricoes t
+  JOIN encerramentos e USING (intercom_conversation_id)
+  JOIN atributos a USING (intercom_conversation_id)
+  LEFT JOIN classificacao c USING (intercom_conversation_id)
+  WHERE a.ai_agent_participated
+    AND e.encerrada_at >= inicio
+    AND e.encerrada_at >= t.ultima_mensagem_at
+    AND t.intercom_conversation_id NOT IN (
+      SELECT intercom_conversation_id FROM excluidas
+    )
+),
+amostradas AS (
+  SELECT *, ROW_NUMBER() OVER (PARTITION BY marcada ORDER BY RAND()) AS posicao
+  FROM universo
+)
+SELECT
+  'total' AS tipo,
+  marcada,
+  COUNT(*) AS total,
+  CAST(NULL AS INT64) AS intercom_conversation_id,
+  CAST(NULL AS STRING) AS trecho
+FROM universo
+GROUP BY marcada
+UNION ALL
+SELECT
+  'amostra', marcada, NULL, intercom_conversation_id,
+  SUBSTR(transcricao, 1, 2000)
+FROM amostradas
+WHERE posicao <= 20
+UNION ALL
+SELECT
+  'exemplo_issue', marcada, NULL, intercom_conversation_id,
+  SUBSTR(transcricao, 1, 2000)
+FROM universo
+WHERE intercom_conversation_id IN (
+  215476914591054, 215476970638182, 215476773981414, 215476994977642,
+  215476838539558, 215476787696144, 215477147855057, 215477132349514,
+  215476800564412
+)
+ORDER BY tipo, marcada, intercom_conversation_id;
+```
+
+**Pendente:** Caio executa a V11, confirma os critérios de revisão e, em seguida, executa a query de referência v3 para revisar a amostra de até 100 Conversas.
 
 **V1: origem das mensagens das conversas do Intercom com Fin** (executada; resultado no item 1)
 
