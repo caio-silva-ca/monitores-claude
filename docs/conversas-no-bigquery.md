@@ -2,7 +2,7 @@
 
 Levantamento da issue #2: de onde a **Execução** lê as **Conversas**, como distinguir os **Atendentes** e quais filtros estruturados um **Monitor** aceita.
 
-Fonte: fichas do Dataform consultadas pelo Blue em 2026-12-03. Para cada afirmação, a ficha de origem aparece entre parênteses. A query de referência já foi executada no console do BigQuery. Os demais pontos que dependem de dados reais estão marcados como **Pendente**, com a query que os valida, porque o Metabase dentro do Blue ainda não está liberado para esta conta (piloto).
+Fonte: fichas do Dataform consultadas pelo Blue em 2026-12-03. Para cada afirmação, a ficha de origem aparece entre parênteses. Os pontos que dependiam de dados reais foram validados com queries rodadas por Caio no console do BigQuery (V1, V2/V3, V4, V6, V7, V8 e a query de referência v1), porque o Metabase dentro do Blue ainda não está liberado para esta conta (piloto). As queries e os resultados estão no fim do documento.
 
 ## Tabelas envolvidas
 
@@ -41,7 +41,28 @@ A chave única é garantida por assertion do Dataform, e `source` nunca é nulo.
 
 É a `source`. As **Conversas** são as linhas com `source = 'intercom'`.
 
-**Ressalva: algumas conversas do Intercom podem estar com `source = 'zendesk'`.** O pipeline liga cada mensagem do Intercom a um ticket do Zendesk de Chat ou WhatsApp, usando o `intercom_conversation_id` e o dia (`ingestion_intercom_messages`). Quando a mesma conversa existe nas duas origens, as mensagens do Zendesk têm prioridade e as do Intercom são descartadas (`zendesk_chatbot_messages`). Nesse caso a conversa sai com `source = 'zendesk'` e só com o lado do Zendesk. Isso contradiz o que foi combinado na issue ("o humano responde na mesma conversa do Intercom"), e ainda não se sabe se acontece hoje. **Pendente**: a query V1 abaixo mede quantas conversas do Intercom com participação do Fin caem nesse caso.
+**Ressalva: algumas conversas do Intercom podem estar com `source = 'zendesk'`.** O pipeline liga cada mensagem do Intercom a um ticket do Zendesk de Chat ou WhatsApp, usando o `intercom_conversation_id` e o dia (`ingestion_intercom_messages`). Quando a mesma conversa existe nas duas origens, as mensagens do Zendesk têm prioridade e as do Intercom são descartadas (`zendesk_chatbot_messages`). Nesse caso a conversa sai com `source = 'zendesk'` e só com o lado do Zendesk. Isso contradiz o que foi combinado na issue ("o humano responde na mesma conversa do Intercom").
+
+**Medido com a V1 em 2026-12-03**, sobre as Conversas do Intercom com participação do Fin atualizadas nos últimos 30 dias:
+
+| Origem das mensagens em `zendesk_chatbot_messages` | Conversas | % | Exemplo |
+| :--- | ---: | ---: | :--- |
+| `intercom` | 31.323 | 63,7 | 215477076584433 |
+| `zendesk` | 17.813 | 36,2 | 215477143071890 |
+| sem mensagens | 59 | 0,1 | 215475947300599 |
+
+Nenhuma conversa tem mensagens das duas origens. **Filtrar `source = 'intercom'` perde 36% das Conversas com Fin.**
+
+**Os dois lados têm a conversa completa (medido em 2026-12-03).** Para as conversas que saem como `zendesk`, foram contados os tipos de autor em cada lado:
+
+| Lado | Autor | Conversas |
+| :--- | :--- | ---: |
+| Intercom (`ingestion_intercom_messages`) | `bot` / `user` / `admin` | 39.080 / 38.978 / 38.299 |
+| Zendesk (`zendesk_chatbot_messages`) | `bot` / `end_user` / `agent` | 39.079 / 39.056 / 38.296 |
+
+A conversa do Intercom tem a resposta do humano, o que confirma a premissa da issue do ponto de vista do Intercom. Quase todas essas conversas (98%) têm humano: **são exatamente as conversas "Fin e humano"**, as únicas em que pode haver **Contradição**.
+
+**Conclusão:** a Execução não deve ler de `zendesk_concatened_messages`. Ela lê as mensagens direto de `ingestion_intercom_conversation_parts`, que tem todas as Conversas do Intercom, o autor e o tipo de evento. O tipo de evento permite tirar as notas internas. A tabela concatenada continua útil só como referência do formato da transcrição.
 
 ### 2. Formato das mensagens
 
@@ -69,10 +90,11 @@ Para ter uma mensagem por linha, com autor e horário separados, a fonte é `zen
 | `ATENDIMENTO HUMANO:` | `admin` | humano |
 | `BOT:` | `bot` | Fin **ou outra automação** |
 
-Ressalvas:
+Ressalvas, confirmadas pela V2/V3 (7 dias, executada em 2026-12-03):
 
-- **`BOT:` não é o mesmo que Fin.** No Intercom, workflows e bots customizados também têm `actor_type = 'bot'`. Para separar o Fin, o caminho é o `actor_name` em `zendesk_chatbot_messages`. **Pendente**: a query V2 lista os nomes de autor `bot` para descobrir qual deles é o Fin.
-- **Notas internas podem aparecer como `ATENDIMENTO HUMANO:`.** `ingestion_intercom_messages` não filtra por `part_type`, então qualquer evento com corpo entra na transcrição. Uma nota interna escrita por um humano seria lida como se tivesse sido dita ao cliente, o que daria uma falsa **Contradição**. **Pendente**: a query V3 confere quais `part_type` com corpo existem.
+- **`BOT:` não é o mesmo que Fin, e o nome do autor não resolve.** Toda parte de `bot` tem `autor_nome = "Cami"`, inclusive as mensagens de fila, de CSAT e de inatividade dos workflows. Em `comment` / `bot` / `Cami` são 141.758 partes em 15.187 conversas. `ingestion_intercom_conversation_parts` só tem 7 colunas (`id`, `intercom_conversation_id`, `part_type`, `author`, `body`, `created_at`, `updated_at`), então nenhuma coluna separa a resposta de IA do workflow. O `id` e o `email` do JSON `author` também não separam: a V6 mostrou um único autor de bot, o operador do Intercom (`10112391`, `operator+x4vo131o@intercom.io`). Os sinais que sobram são a repetição do texto (workflows repetem a mesma mensagem em muitas conversas) e a proximidade de um evento `ai_agent_event`. A V7 testou os dois e nenhum separa de forma limpa (resultado na V7). **Decidido por Caio em 2026-12-03:** as mensagens de bot ficam todas como `BOT:` e as de humano como `ATENDIMENTO HUMANO:`, sem tentar separar o Fin dos workflows na query. A Verificação recebe as mensagens fixas de workflow como contexto da conversa.
+- **Notas internas existem e precisam sair.** Há notas de `bot` (11.768 em 7 dias: o Fin justificando os atributos que preencheu, como "I've chosen 'Cross' for 'Assuntos'", e erros da API do Fin) e de `admin` (macros como "/el"). Pela tabela concatenada, elas entrariam como mensagens ditas ao cliente. A query de referência as exclui.
+- **Outras partes com corpo que não são conversa com o cliente:** `conversation_summary` (resumo de transbordo, seção "O que a V2/V3 mostrou"), `merged_primary_conversation` e `close` (10 partes com texto de prévia, como "Clique em Recomeçar...").
 
 ### 4. Estado e data de encerramento
 
@@ -104,11 +126,17 @@ Nada disso está na tabela concatenada. Tudo vem de `ingestion_intercom_conversa
 
 ### 6. Latência
 
-Pelo contrato, são 4 modelos encadeados, todos de hora em hora, além da ingestão da bronze (cadência não documentada). O melhor caso é cerca de 1 hora; se as etapas rodarem fora de sequência, o atraso pode chegar a algumas horas. Para uma janela de 30 dias, isso não muda o resultado. **Pendente**: a query V4 mede o atraso real.
+A Execução lê `ingestion_intercom_conversation_parts` e `ingestion_intercom_conversations`, que estão a um modelo da bronze e rodam de hora em hora. A cadência da ingestão da bronze não está documentada. **Medida em 2026-12-03 (V4):** o último evento estava a **73 minutos** em `ingestion_intercom_conversation_parts` e a **74 minutos** em `ingestion_intercom_conversations`. Foi uma medição só, então o atraso varia ao longo do dia; o esperado é ficar entre 1 e 2 horas. Numa janela de 30 dias isso não muda o resultado.
 
 ### 7. Fontes citadas pelo Fin
 
-**Nenhuma tabela registra as fontes do Fin.** As únicas pistas são:
+**Atualizado com dados reais:** as fontes estão no corpo das respostas do Fin, no bloco `Sources:` e nas citações no meio do texto. O id do Artigo na URL vem mascarado, mas o título e o `data-article-id` ficam. Detalhes na seção "O que a amostra de 100 mostrou".
+
+**Em volume, a citação é rara (V7, 7 dias):** das 49.643 mensagens de bot com texto único, 560 têm link para `ajuda.contaazul.com` e 15 têm "Sources" ou `data-article-id`. A maior parte das respostas do Fin não traz a fonte no corpo. Isso não afeta a Verificação, que busca os Artigos por conta própria.
+
+O texto abaixo é a análise feita antes de ver os dados.
+
+**Nenhuma coluna registra as fontes do Fin.** As únicas pistas são:
 
 - `fin_ai_agent_preview`, uma prévia da resposta, não as fontes;
 - os links para `ajuda.contaazul.com` que estiverem no corpo das mensagens, que escapam do mascaramento.
@@ -122,6 +150,8 @@ https://app.intercom.com/a/inbox/x4vo131o/inbox/conversation/<intercom_conversat
 ```
 
 O `x4vo131o` é o app_id do workspace da Conta Azul, informado por Caio. Ele não está em nenhuma tabela.
+
+**Validado em 2026-12-03:** o link da conversa `215477117903509`, gerado pela query de referência, abriu a conversa certa no Intercom.
 
 ## Tipos de Conversa: só Fin, Fin e humano, só humano
 
@@ -150,11 +180,148 @@ Todas as colunas vêm de `ingestion_intercom_conversations`, exceto as marcadas.
 | Avaliação do cliente | `conversation_rating` | igual a |
 | Tipo de interação | `interaction_type` | igual a |
 
-A lista está fechada pelo que os dados oferecem. Ainda falta decidir quais desses filtros fazem sentido para a equipe de autoatendimento, porque é uma decisão de produto. Equipe humana e fontes do Fin ficam de fora porque não existem nos dados.
+A lista está fechada pelo que os dados oferecem. Equipe humana e fontes do Fin ficam de fora porque não existem nos dados.
+
+### Recomendação para a primeira versão
+
+Caio pediu uma recomendação em 2026-12-03. Ela foi revisada com o preenchimento medido pela V8: 49.086 Conversas com Fin em 30 dias. A decisão continua sendo de produto.
+
+| Filtro | Preenchido | Recomendação | Motivo |
+| :--- | ---: | :--- | :--- |
+| Tipo de Conversa | 100% (calculado) | **entra** | Separa o que o Fin resolveu sozinho do que passou para humano. A Verificação muda entre os dois. |
+| Resolução do Fin | 93,8% | **entra** | 5 valores: Assumed Resolution, Confirmed Resolution, Routed to team, Procedure Handoff, Abandoned. "Assumed Resolution" é onde uma resposta errada passa despercebida. |
+| Assunto e Subcategoria | 73,5% e 74,4% | **entram** | 7 assuntos e 39 subcategorias, preenchidos pelo próprio Fin. Cerca de um quarto das Conversas fica sem valor e não aparece quando o filtro é usado. |
+| Tags | 97,1% | **entra** | Quase todas as Conversas têm tag. Isso corrige a impressão da amostra de 100. Os valores ainda não foram vistos. |
+| Produto | — | **entra, via `chatbot_intercom.team`** | O `brand` está 100% preenchido, mas mistura canal, produto e fila: "Chat Web \| FIN - CA Mais", "Chat web \| CA PRO", "WhatsApp - FIN AI", "CA de Bolso - IOS", "Ouvidoria", "Conta Azul - Pesquisas". O `team` de `chatbot_intercom` traz o produto limpo (CA Mais, CA Pro, Conta PJ), mas o preenchimento dele não foi medido. |
+| Avaliação do cliente | 4,9% | segunda versão | Só 2.410 Conversas têm avaliação. Como filtro, quase sempre devolveria pouca coisa. |
+| Canal | — | segunda versão | O `brand` dá uma aproximação (Chat Web, WhatsApp, App). Só vale se o canal mudar o que se espera da resposta. |
+| Categoria por LLM | — | **fica de fora** | É uma segunda taxonomia concorrendo com Assunto e Subcategoria. |
+| Tipo de interação | — | **fica de fora** | É coberto por Tipo de Conversa e Resolução do Fin. |
+
+O `brand` "Conta Azul - Pesquisas" provavelmente corresponde às pesquisas de NPS. Ele pode virar um segundo critério de exclusão, mas isso não foi verificado.
 
 ## Query de referência
 
-Retorna as Conversas do Intercom encerradas nos últimos 30 dias em que o Fin participou, com a transcrição e o tipo.
+Retorna as Conversas do Intercom encerradas nos últimos 30 dias em que o Fin participou, com a transcrição montada a partir dos eventos do Intercom. Assim cobre também os 36% que a tabela concatenada perde (item 1).
+
+**Versão 2 (2026-12-03), com o que a V2/V3 mostrou:**
+
+- a transcrição exclui as partes que o cliente não vê (`note`, `conversation_summary`, `merged_primary_conversation` e `close`);
+- saem as conversas de teste do Intercom ("Preview User");
+- saem as respostas a pesquisa de NPS (confirmado por Caio em 2026-12-03).
+
+As mensagens de workflow ficam como `BOT:`, junto com as do Fin, por decisão de Caio (item 3). A versão 1, executada, diferia só nesses três filtros: ela excluía apenas `note`.
+
+```sql
+DECLARE inicio DATETIME DEFAULT DATETIME_SUB(CURRENT_DATETIME('America/Sao_Paulo'), INTERVAL 30 DAY);
+
+WITH partes AS (
+  SELECT
+    intercom_conversation_id,
+    part_type,
+    JSON_VALUE(author, '$.type') AS autor_tipo,
+    JSON_VALUE(author, '$.name') AS autor_nome,
+    REGEXP_REPLACE(body, r'</?p[^>]*>', '') AS corpo,
+    created_at
+  FROM `contaazul-ssbi.silver_serve.ingestion_intercom_conversation_parts`
+  -- poda de partição: uma conversa encerrada há 30 dias pode ter começado antes
+  WHERE updated_at >= DATETIME_SUB(inicio, INTERVAL 30 DAY)
+),
+excluidas AS (
+  -- conversas de teste do Intercom e respostas a pesquisa de NPS
+  SELECT DISTINCT intercom_conversation_id
+  FROM partes
+  WHERE intercom_conversation_id IS NOT NULL  -- um id nulo faria o NOT IN abaixo devolver zero linhas
+    AND (autor_nome = 'Preview User' OR corpo LIKE '%Nome da Pesquisa:%')
+),
+encerramentos AS (
+  SELECT intercom_conversation_id, MAX(created_at) AS encerrada_at
+  FROM partes
+  WHERE part_type = 'close'
+  GROUP BY 1
+),
+transcricoes AS (
+  SELECT
+    intercom_conversation_id,
+    MIN(created_at) AS created_at,
+    MAX(created_at) AS ultima_mensagem_at,
+    LOGICAL_OR(autor_tipo = 'admin') AS tem_humano,
+    STRING_AGG(
+      CASE autor_tipo
+        WHEN 'user' THEN 'CLIENTE: '
+        WHEN 'bot' THEN 'BOT: '
+        WHEN 'admin' THEN 'ATENDIMENTO HUMANO: '
+        ELSE autor_tipo || ': '
+      END || corpo,
+      '\n' ORDER BY created_at
+    ) AS transcricao
+  FROM partes
+  WHERE corpo IS NOT NULL
+    -- partes que o cliente não vê: nota interna, resumo de transbordo, fusão e prévia do close
+    AND part_type NOT IN ('note', 'conversation_summary', 'merged_primary_conversation', 'close')
+  GROUP BY 1
+),
+atributos AS (
+  SELECT intercom_conversation_id, ai_agent_participated, tags
+  FROM `contaazul-ssbi.silver_serve.ingestion_intercom_conversations`
+  WHERE updated_at >= DATETIME_SUB(inicio, INTERVAL 30 DAY)
+)
+SELECT
+  t.intercom_conversation_id,
+  CONCAT('https://app.intercom.com/a/inbox/x4vo131o/inbox/conversation/', CAST(t.intercom_conversation_id AS STRING)) AS link,
+  t.created_at,
+  e.encerrada_at,
+  IF(t.tem_humano, 'fin_e_humano', 'so_fin') AS tipo_conversa,
+  a.tags,
+  t.transcricao
+FROM transcricoes t
+JOIN encerramentos e USING (intercom_conversation_id)
+JOIN atributos a USING (intercom_conversation_id)
+WHERE a.ai_agent_participated
+  AND e.encerrada_at >= inicio
+  AND e.encerrada_at >= t.ultima_mensagem_at  -- não foi reaberta depois do último close
+  AND t.intercom_conversation_id NOT IN (SELECT intercom_conversation_id FROM excluidas)
+ORDER BY RAND()
+LIMIT 100
+```
+
+Aqui o tipo da Conversa vem de haver mensagem de `admin` na conversa, e não da coluna `conversation_human_client`.
+
+**A versão 1 foi executada por Caio em 2026-12-03:** devolveu 100 Conversas, com os dois tipos (`so_fin` e `fin_e_humano`) e as transcrições completas, inclusive das conversas que a tabela concatenada perdia.
+
+**A versão 2 foi executada por Caio em 2026-12-03:** devolveu 100 Conversas, com os dois tipos. Nenhuma transcrição traz "Nome da Pesquisa:", "<b>Question</b>" ou "Clique em Recomeçar", então os filtros funcionaram. O que ainda aparece:
+
+- **Cerca de 10 Conversas não têm pergunta para verificar.** Começam com "Boa" ou "Boa 👍", que é a resposta de CSAT de um atendimento anterior abrindo uma Conversa nova, e o Fin só cumprimenta. Também aparecem "Dê sua opinião:: 10" e Conversas que terminam na fila sem resposta humana. A Verificação deve marcá-las como "sem conteúdo" em vez de julgá-las.
+- **Chamados offline** ("Chamado offline - Suporte ... ID Conversa Fin") chegam sem tags. São respostas do Fin por e-mail (brand "Fin - Ticket Off") e são válidas.
+- **Nomes de clientes, de atendentes e de empresas não são mascarados.** O mascaramento cobre link, e-mail, CPF, CNPJ e telefone, mas não nomes. Isso vale para o cuidado com LGPD ao guardar ou exibir transcrições.
+- **Há exemplos reais do que o Monitor deve pegar.** Na 215477024867600, o Fin indica o menu "Vendas > Produtos e Serviços", e a cliente responde que essa opção não aparece. Na 215476814786262, o Fin diz "vou encerrar este atendimento" sem resolver nada.
+
+### O que a amostra de 100 mostrou
+
+1. **`BOT:` mistura o Fin com automações.** Além das respostas do Fin, que se apresenta como **"Cami"** ("Ajude Cami a entender como está se saindo"), entram como `BOT:` mensagens de workflow e textos fixos. Exemplos: "Você já está na fila para falar com nosso time!", "[Mensagem automática] Você ainda precisa de ajuda?", "Como foi a sua experiência de chat?", a oferta de renegociação ("Identifiquei que você tem condições especiais..."), a abertura de chamado ("✅ Seu chamado foi aberto com sucesso!") e "Responda com id suporte". A Verificação só deve julgar o Fin, então é preciso separar pelo `autor_nome` (query V2).
+2. **Resumo de transbordo.** Antes de passar para o humano aparece um `BOT:` com "<b>Question</b> ... <b>Summary</b>", que é o resumo do caso gerado para o atendente. Ainda não se sabe se o cliente vê esse texto. Se não vir, ele não pode entrar na Verificação.
+3. **As fontes do Fin estão no corpo da mensagem** (item 7). As respostas com citação terminam em `Sources:` com links nomeados pelo título do Artigo, por exemplo "Integração automática: como ativar em uma conta já cadastrada?". As citações no meio do texto trazem `data-article-id` e `title`. Porém **o mascaramento troca o id do Artigo na URL por `[CNPJ REMOVIDO]`**, porque o id de 14 dígitos casa com o padrão de CNPJ. Citações de fora de `ajuda.contaazul.com` viram `[LINK REMOVIDO]`. O título e o `data-article-id` sobrevivem.
+4. **Pesquisas de NPS entram como Conversa com Fin.** Duas conversas da amostra são respostas a pesquisa ("Nome da Pesquisa: [Oficial_Pro] 2026 pNPS Ciclo 2") seguidas de agradecimento automático. Elas não têm tags. Sem tag também há conversas legítimas do Fin, com fontes citadas, então a tag não serve de filtro.
+5. **Outros detalhes:**
+   - Anexos e prints do cliente viram uma linha vazia (`CLIENTE: `), e o contexto se perde.
+   - O HTML (`<b>`, `<ul>`, `<a>`, `<br>`) continua no texto.
+   - Uma Conversa pode durar dias e juntar assuntos diferentes. Por exemplo, a 215476633851626 foi criada em 30/10, encerrada em 10/11 e tratou NFS-e e depois boleto.
+
+### O que a V2/V3 mostrou (7 dias de partes, por `part_type` e autor)
+
+1. **O nome do autor não separa o Fin dos workflows.** Todo `bot` se chama "Cami" (item 3). O `id` e o `email` também não separam (V6).
+2. **O resumo de transbordo tem `part_type` próprio, `conversation_summary`.** São 4.178 partes em 4.124 conversas, todas no formato "Question / Summary", e mais 6 em `merged_primary_conversation`. No Intercom, esse resumo é escrito para o atendente. **Inferimos** que o cliente não o vê, mas não verificamos. A query de referência o exclui da transcrição.
+3. **Os eventos do Fin sem corpo** marcam onde ele agiu. `ai_agent_event` tem 112.376 partes em 5.177 conversas. Também aparecem `custom_action_started` / `custom_action_finished`, `operator_workflow_event`, `fin_guidance_applied` e `quick_reply`.
+4. **Notas internas:** as de `bot` são o Fin explicando os atributos que preencheu e erros da API do Fin; as de `admin` são macros. Ambas já saíam com `part_type != 'note'`.
+5. **Partes `open` com corpo** são mensagens reais de cliente e de humano, mas também trazem respostas de CSAT ("Boa", "Ruim 👎", "Dê sua opinião:: ..."). Ficam na transcrição; a Verificação deve ignorá-las.
+6. **"Preview User"** tem 139 partes em 39 conversas. São conversas de teste do Intercom e saem.
+7. **NPS:** os corpos com "Nome da Pesquisa: [Oficial_Pro|Oficial_Mais] 2026 pNPS Ciclo 2" vêm de cliente e de admin. Um único autor, "Luane R.", aparece em 103 conversas. **Decidido por Caio em 2026-12-03:** a query exclui a conversa inteira quando algum corpo contém "Nome da Pesquisa:". Nada é alterado no BigQuery; o filtro fica só na query.
+8. **Bots do próprio cliente no WhatsApp** aparecem como `CLIENTE:`, por exemplo "Agradecemos sua mensagem. Não estamos disponíveis...". Não há como filtrar pelos dados; a Verificação deve tratá-las como ruído.
+9. **Voz** é rara (`call_summary`, `fin_voice_transcript_*`) e fica fora da transcrição, porque não tem `comment`.
+
+### Versão anterior, sobre a tabela concatenada (descartada)
+
+Perde 36% das Conversas com Fin (item 1). Fica registrada porque foi a que validou o cruzamento das tabelas e o formato do link.
 
 **Executada por Caio no console do BigQuery em 2026-12-03.** Com `ORDER BY RAND() LIMIT 100`, devolveu 100 linhas, ou seja, há ao menos 100 Conversas no recorte. O cruzamento das três tabelas pelo `CAST` do `intercom_conversation_id` funciona. Exemplo real:
 
@@ -219,20 +386,42 @@ Para a amostra de 100 Conversas de uma **Execução**, acrescente `ORDER BY RAND
 
 Rodar no console do BigQuery ou pelo Metabase do Blue, quando o piloto for liberado.
 
-**V1: conversas do Intercom com Fin que saem como `zendesk`**
+**V1: origem das mensagens das conversas do Intercom com Fin** (executada; resultado no item 1)
 
 ```sql
-SELECT m.source, COUNT(*) AS conversas
-FROM `contaazul-ssbi.silver_serve.ingestion_intercom_conversations` i
-JOIN `contaazul-ssbi.silver_serve.zendesk_chatbot_messages` m
-  ON m.intercom_conversation_id = CAST(i.intercom_conversation_id AS STRING)
-WHERE i.ai_agent_participated
-  AND i.updated_at >= DATETIME_SUB(CURRENT_DATETIME('America/Sao_Paulo'), INTERVAL 30 DAY)
-  AND m.created_at >= DATETIME_SUB(CURRENT_DATETIME('America/Sao_Paulo'), INTERVAL 60 DAY)
+DECLARE inicio DATETIME DEFAULT DATETIME_SUB(CURRENT_DATETIME('America/Sao_Paulo'), INTERVAL 30 DAY);
+
+WITH conversas_fin AS (
+  SELECT CAST(intercom_conversation_id AS STRING) AS intercom_conversation_id
+  FROM `contaazul-ssbi.silver_serve.ingestion_intercom_conversations`
+  WHERE ai_agent_participated
+    AND updated_at >= inicio
+),
+origens AS (
+  SELECT
+    intercom_conversation_id,
+    STRING_AGG(DISTINCT source ORDER BY source) AS origens
+  FROM `contaazul-ssbi.silver_serve.zendesk_chatbot_messages`
+  WHERE intercom_conversation_id IS NOT NULL
+    AND created_at >= DATETIME_SUB(inicio, INTERVAL 30 DAY)
+  GROUP BY 1
+)
+SELECT
+  COALESCE(o.origens, 'sem mensagens') AS origem_das_mensagens,
+  COUNT(*) AS conversas,
+  ROUND(100 * COUNT(*) / SUM(COUNT(*)) OVER (), 1) AS pct,
+  ANY_VALUE(c.intercom_conversation_id) AS exemplo_id
+FROM conversas_fin c
+LEFT JOIN origens o USING (intercom_conversation_id)
 GROUP BY 1
+ORDER BY conversas DESC
 ```
 
-**V2: nome do Fin entre os autores `bot`**
+**V2/V3: partes por tipo e autor** (executada em 2026-12-03 sobre `ingestion_intercom_conversation_parts`, numa versão que junta as duas; resultado na seção "O que a V2/V3 mostrou")
+
+As versões originais abaixo foram substituídas.
+
+**V2 (original): nome do Fin entre os autores `bot`**
 
 ```sql
 SELECT actor_name, COUNT(*) AS mensagens
@@ -242,7 +431,7 @@ WHERE source = 'intercom' AND actor_type = 'bot'
 GROUP BY 1 ORDER BY 2 DESC
 ```
 
-**V3: tipos de evento com corpo (existem notas internas?)**
+**V3 (original): tipos de evento com corpo (existem notas internas?)**
 
 ```sql
 SELECT part_type, JSON_VALUE(author, '$.type') AS autor, COUNT(*) AS eventos
@@ -252,17 +441,25 @@ WHERE body IS NOT NULL
 GROUP BY 1, 2 ORDER BY 3 DESC
 ```
 
-**V4: latência entre o encerramento e a chegada na tabela**
+**V4: latência das tabelas que a Execução lê**
 
 ```sql
-SELECT
-  MAX(updated_at) AS ultima_mensagem_na_tabela,
-  CURRENT_DATETIME('America/Sao_Paulo') AS agora,
-  DATETIME_DIFF(CURRENT_DATETIME('America/Sao_Paulo'), MAX(updated_at), MINUTE) AS atraso_min
-FROM `contaazul-ssbi.silver_serve.zendesk_concatened_messages`
-WHERE source = 'intercom'
-  AND created_at >= DATETIME_SUB(CURRENT_DATETIME('America/Sao_Paulo'), INTERVAL 2 DAY)
+SELECT 'conversation_parts' AS tabela,
+  MAX(created_at) AS ultimo_evento,
+  DATETIME_DIFF(CURRENT_DATETIME('America/Sao_Paulo'), MAX(created_at), MINUTE) AS atraso_min
+FROM `contaazul-ssbi.silver_serve.ingestion_intercom_conversation_parts`
+WHERE updated_at >= DATETIME_SUB(CURRENT_DATETIME('America/Sao_Paulo'), INTERVAL 2 DAY)
+UNION ALL
+SELECT 'conversations',
+  MAX(updated_at),
+  DATETIME_DIFF(CURRENT_DATETIME('America/Sao_Paulo'), MAX(updated_at), MINUTE)
+FROM `contaazul-ssbi.silver_serve.ingestion_intercom_conversations`
+WHERE updated_at >= DATETIME_SUB(CURRENT_DATETIME('America/Sao_Paulo'), INTERVAL 2 DAY)
 ```
+
+Rodar em dois ou três horários diferentes, porque um único valor mostra o atraso só naquele momento.
+
+**Resultado (2026-12-03, uma medição):** `conversations` com atraso de 74 min (último evento às 15:08:02) e `conversation_parts` com 73 min (15:09:00).
 
 **V5: respostas do Fin com link para a Central de Ajuda**
 
@@ -274,3 +471,119 @@ FROM `contaazul-ssbi.silver_serve.zendesk_chatbot_messages`
 WHERE source = 'intercom' AND actor_type = 'bot'
   AND created_at >= DATETIME_SUB(CURRENT_DATETIME('America/Sao_Paulo'), INTERVAL 30 DAY)
 ```
+
+Já respondida pela amostra de 100 (item 7): as fontes estão no corpo.
+
+**V6: o JSON `author` separa o Fin dos workflows?**
+
+```sql
+SELECT
+  JSON_VALUE(author, '$.id') AS autor_id,
+  JSON_VALUE(author, '$.email') AS autor_email,
+  part_type,
+  COUNT(*) AS partes,
+  COUNT(DISTINCT intercom_conversation_id) AS conversas,
+  COUNTIF(body LIKE '%Sources%' OR body LIKE '%data-article-id%') AS com_fonte,
+  ARRAY_TO_STRING(ARRAY_AGG(SUBSTR(body, 1, 120) ORDER BY RAND() LIMIT 3), ' || ') AS exemplos
+FROM `contaazul-ssbi.silver_serve.ingestion_intercom_conversation_parts`
+WHERE JSON_VALUE(author, '$.type') = 'bot'
+  AND body IS NOT NULL
+  AND updated_at >= DATETIME_SUB(CURRENT_DATETIME('America/Sao_Paulo'), INTERVAL 7 DAY)
+GROUP BY 1, 2, 3
+ORDER BY partes DESC
+```
+
+Se algum `autor_id` concentrar as respostas com fonte e outro concentrar as mensagens fixas de fila e CSAT, o id separa o Fin. Se houver um id só, o próximo passo é cruzar cada `comment` de bot com o `ai_agent_event` mais próximo na mesma conversa.
+
+**Resultado (executada em 2026-12-03):** **há um único autor de bot**, `10112391` / `operator+x4vo131o@intercom.io`, em todas as partes: 141.574 `comment` em 15.169 conversas, 11.768 `note`, 4.170 `conversation_summary`, 10 `close`, 6 `merged_primary_conversation` e 1 `call_summary`. O id não separa o Fin dos workflows. Os exemplos de `comment` misturam resposta do Fin ("Entendo a sua dúvida! Esse prazo de visualização pode variar...") e texto de workflow ("Pra eu te direcionar da melhor forma, me conta: como você quer seguir? 👇").
+
+Só 15 das 141.574 partes têm "Sources" ou `data-article-id`, o que é pouco perto da amostra de 100. Pode ser que a maioria das citações esteja em outro formato, como links para `ajuda.contaazul.com`, que o mascaramento reescreve como `ca-link://ajuda.contaazul.com`. A V7 conta isso também.
+
+**V7: separar o Fin pela repetição do texto e pelo `ai_agent_event`**
+
+```sql
+DECLARE inicio DATETIME DEFAULT DATETIME_SUB(CURRENT_DATETIME('America/Sao_Paulo'), INTERVAL 7 DAY);
+
+WITH partes AS (
+  SELECT id, intercom_conversation_id, part_type, JSON_VALUE(author, '$.type') AS autor_tipo, body, created_at
+  FROM `contaazul-ssbi.silver_serve.ingestion_intercom_conversation_parts`
+  WHERE updated_at >= inicio
+),
+bot AS (
+  SELECT * FROM partes
+  WHERE part_type = 'comment' AND autor_tipo = 'bot' AND body IS NOT NULL
+),
+repeticao AS (
+  -- workflow repete o mesmo texto em muitas conversas; resposta do Fin é escrita para cada uma
+  SELECT body, COUNT(DISTINCT intercom_conversation_id) AS conversas_com_o_texto
+  FROM bot GROUP BY 1
+),
+eventos_fin AS (
+  SELECT intercom_conversation_id, created_at FROM partes WHERE part_type = 'ai_agent_event'
+),
+perto AS (
+  SELECT b.id, COUNT(e.created_at) > 0 AS perto_de_ai_agent_event
+  FROM bot b
+  LEFT JOIN eventos_fin e
+    ON e.intercom_conversation_id = b.intercom_conversation_id
+   AND e.created_at BETWEEN DATETIME_SUB(b.created_at, INTERVAL 2 MINUTE) AND DATETIME_ADD(b.created_at, INTERVAL 2 MINUTE)
+  GROUP BY 1
+)
+SELECT
+  r.conversas_com_o_texto >= 20 AS texto_repetido,
+  p.perto_de_ai_agent_event,
+  COUNT(*) AS partes,
+  COUNT(DISTINCT b.intercom_conversation_id) AS conversas,
+  COUNTIF(b.body LIKE '%ajuda.contaazul.com%') AS com_link_ajuda,
+  COUNTIF(b.body LIKE '%Sources%' OR b.body LIKE '%Fontes%' OR b.body LIKE '%data-article-id%') AS com_fonte,
+  ARRAY_TO_STRING(ARRAY_AGG(SUBSTR(b.body, 1, 120) ORDER BY RAND() LIMIT 5), ' || ') AS exemplos
+FROM bot b
+JOIN repeticao r USING (body)
+JOIN perto p USING (id)
+GROUP BY 1, 2
+ORDER BY 1, 2
+```
+
+O esperado é que o grupo "texto não repetido" concentre as respostas do Fin, e o grupo "texto repetido" as mensagens de workflow. Os exemplos de cada grupo mostram se o corte em 20 conversas e a janela de 2 minutos estão bons.
+
+**Resultado (2026-12-03, 7 dias):**
+
+| Texto repetido | Perto de `ai_agent_event` | Partes | Conversas | Link da Ajuda | Com fonte | O que há nos exemplos |
+| :--- | :--- | ---: | ---: | ---: | ---: | :--- |
+| não | sim | 22.696 | 4.959 | 439 | 11 | respostas do Fin |
+| não | não | 26.947 | 8.638 | 121 | 4 | **mistura:** respostas do Fin ("Claro, te ajudo com isso") e workflows com variável ("Seu chamado foi aberto com sucesso! Número do...", "temos id suporte salvos como...") |
+| sim | não | 72.229 | 13.848 | 0 | 0 | workflows: CSAT, confirmação de identidade, "Era isso que você estava procurando?" |
+| sim | sim | 19.463 | 4.635 | 49 | 0 | workflows e boas-vindas ("Olá, eu sou a Cami...", "Consegui!", oferta de renegociação) |
+
+A repetição do texto isola bem os workflows de texto fixo: são 91.692 partes e nenhuma com fonte. Porém os workflows com variável escapam, e o `ai_agent_event` não aparece perto de muitas respostas do Fin. Nenhum dos dois sinais separa o Fin de forma limpa. Caio decidiu manter tudo como `BOT:` (item 3).
+
+**V8: preenchimento dos campos candidatos a filtro**
+
+```sql
+SELECT
+  COUNT(*) AS conversas,
+  COUNTIF(tags IS NOT NULL AND tags != '') AS com_tags,
+  COUNTIF(brand IS NOT NULL) AS com_brand,
+  COUNTIF(subjects IS NOT NULL) AS com_assunto,
+  COUNTIF(subcategory IS NOT NULL) AS com_subcategoria,
+  COUNTIF(fin_ai_agent_resolution_state IS NOT NULL) AS com_resolucao_fin,
+  COUNTIF(conversation_rating IS NOT NULL) AS com_avaliacao,
+  COUNT(DISTINCT subjects) AS assuntos_distintos,
+  COUNT(DISTINCT subcategory) AS subcategorias_distintas,
+  STRING_AGG(DISTINCT CAST(brand AS STRING), ', ') AS valores_brand,
+  STRING_AGG(DISTINCT CAST(fin_ai_agent_resolution_state AS STRING), ', ') AS valores_resolucao
+FROM `contaazul-ssbi.silver_serve.ingestion_intercom_conversations`
+WHERE ai_agent_participated
+  AND updated_at >= DATETIME_SUB(CURRENT_DATETIME('America/Sao_Paulo'), INTERVAL 30 DAY)
+```
+
+**Resultado (2026-12-03):** 49.086 Conversas com Fin em 30 dias.
+
+| Campo | Preenchido | Valores |
+| :--- | ---: | :--- |
+| `tags` | 47.647 (97,1%) | não listados |
+| `brand` | 49.086 (100%) | 12 valores, que misturam canal, produto e fila: Conta Azul - Pesquisas, Conta Azul (Fin default), Conta Azul, CS - Fin Ai, Chat Web \| FIN - CA Mais, Ouvidoria, CA de Bolso - IOS, CA de Bolso - Android, Fin - Ticket Off, CS - Conciex, Chat web \| CA PRO, WhatsApp - FIN AI |
+| `subjects` | 36.091 (73,5%) | 7 distintos |
+| `subcategory` | 36.507 (74,4%) | 39 distintos |
+| `fin_ai_agent_resolution_state` | 46.039 (93,8%) | Assumed Resolution, Routed to team, Confirmed Resolution, Abandoned, Procedure Handoff |
+| `conversation_rating` | 2.410 (4,9%) | — |
