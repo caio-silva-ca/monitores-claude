@@ -289,6 +289,13 @@ Aqui o tipo da Conversa vem de haver mensagem de `admin` na conversa, e não da 
 
 **A versão 1 foi executada por Caio em 2026-12-03:** devolveu 100 Conversas, com os dois tipos (`so_fin` e `fin_e_humano`) e as transcrições completas, inclusive das conversas que a tabela concatenada perdia.
 
+**A versão 2 foi executada por Caio em 2026-12-03:** devolveu 100 Conversas, com os dois tipos. Nenhuma transcrição traz "Nome da Pesquisa:", "<b>Question</b>" ou "Clique em Recomeçar", então os filtros funcionaram. O que ainda aparece:
+
+- **Cerca de 10 Conversas não têm pergunta para verificar.** Começam com "Boa" ou "Boa 👍", que é a resposta de CSAT de um atendimento anterior abrindo uma Conversa nova, e o Fin só cumprimenta. Também aparecem "Dê sua opinião:: 10" e Conversas que terminam na fila sem resposta humana. A Verificação deve marcá-las como "sem conteúdo" em vez de julgá-las.
+- **Chamados offline** ("Chamado offline - Suporte ... ID Conversa Fin") chegam sem tags. São respostas do Fin por e-mail (brand "Fin - Ticket Off") e são válidas.
+- **Nomes de clientes, de atendentes e de empresas não são mascarados.** O mascaramento cobre link, e-mail, CPF, CNPJ e telefone, mas não nomes. Isso vale para o cuidado com LGPD ao guardar ou exibir transcrições.
+- **Há exemplos reais do que o Monitor deve pegar.** Na 215477024867600, o Fin indica o menu "Vendas > Produtos e Serviços", e a cliente responde que essa opção não aparece. Na 215476814786262, o Fin diz "vou encerrar este atendimento" sem resolver nada.
+
 ### O que a amostra de 100 mostrou
 
 1. **`BOT:` mistura o Fin com automações.** Além das respostas do Fin, que se apresenta como **"Cami"** ("Ajude Cami a entender como está se saindo"), entram como `BOT:` mensagens de workflow e textos fixos. Exemplos: "Você já está na fila para falar com nosso time!", "[Mensagem automática] Você ainda precisa de ajuda?", "Como foi a sua experiência de chat?", a oferta de renegociação ("Identifiquei que você tem condições especiais..."), a abertura de chamado ("✅ Seu chamado foi aberto com sucesso!") e "Responda com id suporte". A Verificação só deve julgar o Fin, então é preciso separar pelo `autor_nome` (query V2).
