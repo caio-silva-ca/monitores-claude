@@ -231,8 +231,8 @@ excluidas AS (
   -- conversas de teste do Intercom e respostas a pesquisa de NPS
   SELECT DISTINCT intercom_conversation_id
   FROM partes
-  WHERE autor_nome = 'Preview User'
-     OR corpo LIKE '%Nome da Pesquisa:%'
+  WHERE intercom_conversation_id IS NOT NULL  -- um id nulo faria o NOT IN abaixo devolver zero linhas
+    AND (autor_nome = 'Preview User' OR corpo LIKE '%Nome da Pesquisa:%')
 ),
 encerramentos AS (
   SELECT intercom_conversation_id, MAX(created_at) AS encerrada_at
