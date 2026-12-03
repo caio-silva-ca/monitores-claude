@@ -291,7 +291,7 @@ Aqui o tipo da Conversa vem de haver mensagem de `admin` na conversa, e não da 
 
 **A versão 2 foi executada por Caio em 2026-12-03:** devolveu 100 Conversas, com os dois tipos. Nenhuma transcrição traz "Nome da Pesquisa:", "<b>Question</b>" ou "Clique em Recomeçar", então os filtros funcionaram. O que ainda aparece:
 
-- **Cerca de 10 Conversas não têm pergunta para verificar.** Começam com "Boa" ou "Boa 👍", que é a resposta de CSAT de um atendimento anterior abrindo uma Conversa nova, e o Fin só cumprimenta. Também aparecem "Dê sua opinião:: 10" e Conversas que terminam na fila sem resposta humana. A Verificação deve marcá-las como "sem conteúdo" em vez de julgá-las.
+- **Cerca de 10 Conversas não têm pergunta para verificar.** Começam com "Boa" ou "Boa 👍", que é a resposta de CSAT de um atendimento anterior abrindo uma Conversa nova, e o Fin só cumprimenta. Também aparecem "Dê sua opinião:: 10" e Conversas que terminam na fila sem resposta humana. Caio decidiu excluí-las antes do sorteio; a regra candidata ainda precisa ser validada (V9).
 - **Chamados offline** ("Chamado offline - Suporte ... ID Conversa Fin") chegam sem tags. São respostas do Fin por e-mail (brand "Fin - Ticket Off") e são válidas.
 - **Nomes de clientes, de atendentes e de empresas não são mascarados.** O mascaramento cobre link, e-mail, CPF, CNPJ e telefone, mas não nomes. Isso vale para o cuidado com LGPD ao guardar ou exibir transcrições.
 - **Há exemplos reais do que o Monitor deve pegar.** Na 215477024867600, o Fin indica o menu "Vendas > Produtos e Serviços", e a cliente responde que essa opção não aparece. Na 215476814786262, o Fin diz "vou encerrar este atendimento" sem resolver nada.
@@ -385,6 +385,124 @@ Para a amostra de 100 Conversas de uma **Execução**, acrescente `ORDER BY RAND
 ## Queries de validação (pendentes)
 
 Rodar no console do BigQuery ou pelo Metabase do Blue, quando o piloto for liberado.
+
+### V9: Conversas sem conteúdo para a Verificação (proposta, pendente)
+
+**Decisão de Caio (2026-12-03):** excluir essas Conversas na query de referência, antes de `ORDER BY RAND() LIMIT 100`, mantendo até 100 Conversas com conteúdo. A exclusão ainda não foi incorporada: depende da revisão desta proposta e de uma nova execução da query de referência.
+
+**Regra candidata:** marcar uma Conversa somente se houver pelo menos uma parte visível do cliente e todas as suas partes visíveis forem textos inteiros reconhecidos abaixo como cumprimento ou CSAT, avaliação numérica, agradecimento ou pedido de atendente. A comparação ignora caixa, tags HTML e espaços nas extremidades, e aceita pontuação final limitada. Não busca palavras dentro de textos maiores: por exemplo, um agradecimento seguido de uma dúvida não casa. As expressões são deliberadamente restritas, não uma lista completa de variantes.
+
+Parte visível do cliente sem corpo, vazia, com imagem ou link impede a marcação: pode conter contexto ou anexo. Mensagens desconhecidas também impedem a marcação, mesmo que a Conversa termine na fila. Assim, o teste prioriza não excluir uma pergunta real, mas pode deixar passar Conversas sem conteúdo. Não usamos a ausência de resposta após a primeira pergunta como exclusão: `BOT:` mistura Fin e workflows, e uma pergunta sem resposta continua sendo conteúdo. Tampouco se tenta distinguir Fin de workflows.
+
+**O que rodar:** a V9 reproduz o universo da query de referência v2, antes do sorteio, inclusive os filtros de encerramento, NPS e Preview User e a poda por `updated_at`. As linhas `total` contam as Conversas marcadas e não marcadas nos últimos 30 dias; `amostra` traz até 20 aleatórias de cada grupo; `exemplo_issue` mostra os IDs da issue que ainda estiverem no universo, mesmo que também saiam na amostra. Os trechos são apenas para revisão no console e podem conter nomes: não os copie para a issue, o PR ou este documento. Confira também a Conversa completa pelo ID quando o trecho não bastar.
+
+```sql
+DECLARE inicio DATETIME DEFAULT DATETIME_SUB(CURRENT_DATETIME('America/Sao_Paulo'), INTERVAL 30 DAY);
+
+WITH partes AS (
+  SELECT
+    intercom_conversation_id,
+    part_type,
+    JSON_VALUE(author, '$.type') AS autor_tipo,
+    JSON_VALUE(author, '$.name') AS autor_nome,
+    REGEXP_REPLACE(body, r'</?p[^>]*>', '') AS corpo,
+    created_at
+  FROM `contaazul-ssbi.silver_serve.ingestion_intercom_conversation_parts`
+  WHERE updated_at >= DATETIME_SUB(inicio, INTERVAL 30 DAY)
+),
+excluidas AS (
+  SELECT DISTINCT intercom_conversation_id
+  FROM partes
+  WHERE intercom_conversation_id IS NOT NULL
+    AND (autor_nome = 'Preview User' OR corpo LIKE '%Nome da Pesquisa:%')
+),
+encerramentos AS (
+  SELECT intercom_conversation_id, MAX(created_at) AS encerrada_at
+  FROM partes
+  WHERE part_type = 'close'
+  GROUP BY 1
+),
+transcricoes AS (
+  SELECT
+    intercom_conversation_id,
+    MAX(created_at) AS ultima_mensagem_at,
+    STRING_AGG(
+      CASE autor_tipo
+        WHEN 'user' THEN 'CLIENTE: '
+        WHEN 'bot' THEN 'BOT: '
+        WHEN 'admin' THEN 'ATENDIMENTO HUMANO: '
+        ELSE autor_tipo || ': '
+      END || corpo,
+      '\n' ORDER BY created_at
+    ) AS transcricao
+  FROM partes
+  WHERE corpo IS NOT NULL
+    AND part_type NOT IN ('note', 'conversation_summary', 'merged_primary_conversation', 'close')
+  GROUP BY 1
+),
+clientes AS (
+  SELECT
+    intercom_conversation_id,
+    corpo,
+    TRIM(NORMALIZE_AND_CASEFOLD(REGEXP_REPLACE(corpo, r'<[^>]*>', ''), NFKC)) AS texto
+  FROM partes
+  WHERE autor_tipo = 'user'
+    AND part_type NOT IN ('note', 'conversation_summary', 'merged_primary_conversation', 'close')
+),
+classificacao AS (
+  SELECT
+    intercom_conversation_id,
+    COUNT(*) > 0 AND COUNTIF(
+      corpo IS NULL
+      OR TRIM(corpo) = ''
+      OR REGEXP_CONTAINS(LOWER(corpo), r'<\s*(img|a)\b')
+      OR NOT COALESCE(REGEXP_CONTAINS(
+        texto,
+        r'^(boa(\s*👍)?|ruim(\s*👎)?|oi|olá|ola|bom dia|boa tarde|boa noite|dê sua opinião\s*::\s*[0-9]+|de sua opiniao\s*::\s*[0-9]+|obrigad[oa]|ok[ ,]+obrigad[oa]|deu certo[ ,]+obrigad[oa]|atendente|quero (um |uma )?atendente|quero falar com (um |uma )?atendente|falar com (um |uma )?atendente)[.! ]*$'
+      ), FALSE)
+    ) = 0 AS marcada
+  FROM clientes
+  GROUP BY 1
+),
+atributos AS (
+  SELECT intercom_conversation_id, ai_agent_participated
+  FROM `contaazul-ssbi.silver_serve.ingestion_intercom_conversations`
+  WHERE updated_at >= DATETIME_SUB(inicio, INTERVAL 30 DAY)
+),
+universo AS (
+  SELECT t.intercom_conversation_id, t.transcricao, COALESCE(c.marcada, FALSE) AS marcada
+  FROM transcricoes t
+  JOIN encerramentos e USING (intercom_conversation_id)
+  JOIN atributos a USING (intercom_conversation_id)
+  LEFT JOIN classificacao c USING (intercom_conversation_id)
+  WHERE a.ai_agent_participated
+    AND e.encerrada_at >= inicio
+    AND e.encerrada_at >= t.ultima_mensagem_at
+    AND t.intercom_conversation_id NOT IN (SELECT intercom_conversation_id FROM excluidas)
+),
+amostradas AS (
+  SELECT *, ROW_NUMBER() OVER (PARTITION BY marcada ORDER BY RAND()) AS posicao
+  FROM universo
+)
+SELECT 'total' AS tipo, marcada, COUNT(*) AS total,
+  CAST(NULL AS INT64) AS intercom_conversation_id, CAST(NULL AS STRING) AS trecho
+FROM universo
+GROUP BY marcada
+UNION ALL
+SELECT 'amostra', marcada, NULL, intercom_conversation_id, SUBSTR(transcricao, 1, 1000)
+FROM amostradas
+WHERE posicao <= 20
+UNION ALL
+SELECT 'exemplo_issue', marcada, NULL, intercom_conversation_id, SUBSTR(transcricao, 1, 1000)
+FROM universo
+WHERE intercom_conversation_id IN (
+  215476914591054, 215476970638182, 215476773981414, 215476994977642,
+  215476838539558, 215476787696144, 215477147855057, 215477132349514
+)
+ORDER BY tipo, marcada, intercom_conversation_id;
+```
+
+**Resultado:** pendente de execução por Caio. Registrar a data, os totais, os IDs dos falsos positivos e negativos e a revisão das duas amostras, sem transcrições com nomes. Ajustar e repetir a V9 até a revisão sustentar a exclusão; só então atualizar a query de referência e pedir a Caio que execute novamente a amostra de até 100 Conversas e registre o resultado.
 
 **V1: origem das mensagens das conversas do Intercom com Fin** (executada; resultado no item 1)
 
