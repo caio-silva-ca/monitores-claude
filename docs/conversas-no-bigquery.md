@@ -2,7 +2,7 @@
 
 Levantamento da issue #2: de onde a **Execução** lê as **Conversas**, como distinguir os **Atendentes** e quais filtros estruturados um **Monitor** aceita.
 
-Fonte: fichas do Dataform consultadas pelo Blue em 2026-12-03. Para cada afirmação, a ficha de origem aparece entre parênteses. Ainda não há exemplos de linhas reais, porque o Metabase dentro do Blue não está liberado para esta conta (piloto) e não há BigQuery CLI na máquina. Cada ponto que depende de dados reais está marcado como **Pendente**, com a query que o valida.
+Fonte: fichas do Dataform consultadas pelo Blue em 2026-12-03. Para cada afirmação, a ficha de origem aparece entre parênteses. A query de referência já foi executada no console do BigQuery. Os demais pontos que dependem de dados reais estão marcados como **Pendente**, com a query que os valida, porque o Metabase dentro do Blue ainda não está liberado para esta conta (piloto).
 
 ## Tabelas envolvidas
 
@@ -154,7 +154,15 @@ A lista está fechada pelo que os dados oferecem. Ainda falta decidir quais dess
 
 ## Query de referência
 
-Retorna as Conversas do Intercom encerradas nos últimos 30 dias em que o Fin participou, com a transcrição e o tipo. **Ainda não foi executada.**
+Retorna as Conversas do Intercom encerradas nos últimos 30 dias em que o Fin participou, com a transcrição e o tipo.
+
+**Executada por Caio no console do BigQuery em 2026-12-03.** Com `ORDER BY RAND() LIMIT 100`, devolveu 100 linhas, ou seja, há ao menos 100 Conversas no recorte. O cruzamento das três tabelas pelo `CAST` do `intercom_conversation_id` funciona. Exemplo real:
+
+| intercom_conversation_id | created_at | encerrada_at |
+| :--- | :--- | :--- |
+| 215477117903509 | 2026-12-01 21:08:16 | 2026-12-01 21:45:57 |
+
+Link gerado: `https://app.intercom.com/a/inbox/x4vo131o/inbox/conversation/215477117903509`
 
 ```sql
 DECLARE inicio DATETIME DEFAULT DATETIME_SUB(CURRENT_DATETIME('America/Sao_Paulo'), INTERVAL 30 DAY);
