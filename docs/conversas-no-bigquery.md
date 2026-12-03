@@ -856,7 +856,7 @@ Na amostra de 20 marcadas, todas eram sem conteúdo e não houve falso positivo;
 
 **Conclusão:** a regra da V10 está incorporada à query de referência v3, após remoção das partes com `body` NULL conforme validado. A V11 abaixo acrescenta as frases de encerramento solicitadas e o filtro para Conversas de teste cuja mensagem do bot contém "Isso é só uma prévia".
 
-### V11: validar fragmentos de encerramento e filtro de prévias (pendente)
+### V11: validar fragmentos de encerramento e filtro de prévias (executada em 2026-12-03)
 
 **Saídas:** iguais às da V10 (`total`, `amostra`, `exemplo_issue`), sem o diagnóstico de partes com `body` NULL. O trecho da transcrição tem até 2.000 caracteres e deve ser revisado somente no console do BigQuery, pois pode conter nomes.
 
@@ -1064,7 +1064,20 @@ WHERE intercom_conversation_id IN (
 ORDER BY tipo, marcada, intercom_conversation_id;
 ```
 
-**Pendente:** Caio executa a V11, confirma os critérios de revisão e, em seguida, executa a query de referência v3 para revisar a amostra de até 100 Conversas.
+**Resultado da execução de Caio em 2026-12-03 (últimos 30 dias):**
+
+| Marcada | Conversas |
+| :--- | ---: |
+| Sim | 2.430 |
+| Não | 25.580 |
+
+Foram marcadas 2.430 de 28.010 Conversas (8,7%; a V10 marcou 8,5%). Os nove exemplos da issue ficaram marcados, inclusive 215476800564412.
+
+Na amostra de 20 marcadas, 18 Conversas eram claramente sem conteúdo. As outras duas, 215476766921214 e 215477089884378, são casos de fronteira: a única mensagem relevante do cliente é um número longo solto, interpretado na conversa como número de chamado. Na amostra de 20 não marcadas, 215476888745398 não tinha conteúdo para a Verificação; a frase de espera e o botão "Obtenha mais ajuda" continuam como limitação da regra.
+
+**Decisão de Caio (2026-12-03):** a regra da V11 é aceita como está. Números longos soltos e o botão "Obtenha mais ajuda" ficam como limitações conhecidas; não ajustar a regra nem as consultas nesta etapa.
+
+**Próxima etapa:** Caio executa a query de referência v3 acima e revisa a amostra de até 100 Conversas. A consulta e a regra permanecem inalteradas até essa revisão.
 
 **V1: origem das mensagens das conversas do Intercom com Fin** (executada; resultado no item 1)
 
