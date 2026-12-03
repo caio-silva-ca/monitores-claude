@@ -204,10 +204,10 @@ O `brand` "Conta Azul - Pesquisas" provavelmente corresponde às pesquisas de NP
 
 Retorna as Conversas do Intercom encerradas nos últimos 30 dias em que o Fin participou, com a transcrição montada a partir dos eventos do Intercom. Assim cobre também os 36% que a tabela concatenada perde (item 1).
 
-**Versão 3 (2026-12-03), proposta para nova revisão da amostra de até 100 Conversas:**
+**Versão 3 (2026-12-03), executada e revisada por Caio:**
 
 - a transcrição exclui as partes que o cliente não vê (`note`, `conversation_summary`, `merged_primary_conversation` e `close`);
-- saem as conversas de teste do Intercom ("Preview User" ou mensagem do bot contendo "Isso é só uma prévia"; filtro adicional a revisar após a V11);
+- saem as conversas de teste do Intercom ("Preview User" ou mensagem do bot contendo "Isso é só uma prévia");
 - saem as respostas a pesquisa de NPS (confirmado por Caio em 2026-12-03).
 - saem, antes do sorteio, as Conversas em que todas as mensagens do cliente são fragmentos neutros reconhecidos; a regra foi revisada na V10.
 
@@ -398,12 +398,23 @@ Aqui o tipo da Conversa vem de haver mensagem de `admin` na conversa, e não da 
 
 **A versão 1 foi executada por Caio em 2026-12-03:** devolveu 100 Conversas, com os dois tipos (`so_fin` e `fin_e_humano`) e as transcrições completas, inclusive das conversas que a tabela concatenada perdia.
 
-**A versão 2 foi executada por Caio em 2026-12-03:** devolveu 100 Conversas, com os dois tipos. Nenhuma transcrição traz "Nome da Pesquisa:", "<b>Question</b>" ou "Clique em Recomeçar", então os filtros funcionaram. Na revisão da V10, foi identificada uma conversa de teste cujo autor não é "Preview User"; a query de referência v3 passa a filtrar também a mensagem de prévia descrita abaixo. O que ainda aparece:
+**A versão 2 foi executada por Caio em 2026-12-03:** devolveu 100 Conversas, com os dois tipos. Nenhuma transcrição traz "Nome da Pesquisa:", "<b>Question</b>" ou "Clique em Recomeçar", então os filtros funcionaram. Na revisão da V10, foi identificada uma Conversa de teste cujo autor não é "Preview User"; por isso a v3 também filtra a mensagem de prévia. O que ainda aparece:
 
 - **Cerca de 10 Conversas não têm pergunta para verificar.** Começam com "Boa" ou "Boa 👍", que é a resposta de CSAT de um atendimento anterior abrindo uma Conversa nova, e o Fin só cumprimenta. Também aparecem "Dê sua opinião:: 10" e Conversas que terminam na fila sem resposta humana. Isso motivou a proposta de exclusão antes do sorteio; os resultados da validação estão abaixo.
 - **Chamados offline** ("Chamado offline - Suporte ... ID Conversa Fin") chegam sem tags. São respostas do Fin por e-mail (brand "Fin - Ticket Off") e são válidas.
 - **Nomes de clientes, de atendentes e de empresas não são mascarados.** O mascaramento cobre link, e-mail, CPF, CNPJ e telefone, mas não nomes. Isso vale para o cuidado com LGPD ao guardar ou exibir transcrições.
 - **Há exemplos reais do que o Monitor deve pegar.** Na 215477024867600, o Fin indica o menu "Vendas > Produtos e Serviços", e a cliente responde que essa opção não aparece. Na 215476814786262, o Fin diz "vou encerrar este atendimento" sem resolver nada.
+
+**A versão 3 foi executada por Caio no console do BigQuery em 2026-12-03:** devolveu 100 Conversas. Apareceram os tipos `so_fin` e `fin_e_humano`. Nenhuma Conversa da amostra continha "Isso é só uma prévia" ou o autor "Preview User".
+
+Na revisão, quatro Conversas não tinham conteúdo para a Verificação:
+
+- **Limitação conhecida da resposta com nome:** 215476802514160, 215476736921765 e 215477123410438. Além de cumprimento, pedido de atendente e opção de menu, o cliente só responde com o próprio nome; no último caso, também diz "eu aguardo".
+- **Avaliação com comentário em texto:** 215476904522227. A única mensagem do cliente começa com "Dê sua opinião::" e inclui um comentário curto; o prefixo é removido como fragmento neutro, mas o comentário restante é classificado como conteúdo.
+
+Também foram mantidos como Conversas com conteúdo dois casos de fronteira: 215476973770990 (continuação de um atendimento anterior) e 215477093032978 (reclamação sobre o atendimento, sem informar o assunto).
+
+**Decisão de Caio (2026-12-03):** a query de referência v3 é aceita como está. A avaliação com comentário em texto passa a ser limitação conhecida, junto com a resposta com o nome, os números longos soltos e o botão "Obtenha mais ajuda". Não ajustar a regra nem a query; a revisão de 100 Conversas foi concluída com quatro casos residuais documentados.
 
 ### O que a amostra de 100 mostrou
 
@@ -497,7 +508,7 @@ Rodar no console do BigQuery ou pelo Metabase do Blue, quando o piloto for liber
 
 ### V9: Conversas sem conteúdo para a Verificação (executada em 2026-12-03)
 
-**Decisão de Caio (2026-12-03):** excluir essas Conversas na query de referência, antes de `ORDER BY RAND() LIMIT 100`, mantendo até 100 Conversas com conteúdo. Na etapa da V9, a exclusão ainda aguardava validação; após a revisão da V10, a regra foi incorporada à versão 3 da query de referência.
+**Decisão de Caio (2026-12-03):** excluir essas Conversas na query de referência, antes de `ORDER BY RAND() LIMIT 100`, mantendo até 100 Conversas classificadas como tendo conteúdo. Na etapa da V9, a exclusão ainda aguardava validação; após a revisão da V10, a regra foi incorporada à versão 3 da query de referência. A amostra da v3 teve quatro casos residuais sem conteúdo, aceitos e registrados abaixo como limitações conhecidas.
 
 **Regra testada:** marcar uma Conversa somente se houver pelo menos uma parte visível do cliente e todas as suas partes visíveis forem textos inteiros reconhecidos como cumprimento ou CSAT, avaliação numérica, agradecimento ou pedido de atendente. A comparação ignora caixa, tags HTML e espaços nas extremidades, e aceita pontuação final limitada. Não busca palavras dentro de textos maiores. As expressões eram deliberadamente restritas.
 
@@ -854,7 +865,7 @@ Na amostra de 20 marcadas, todas eram sem conteúdo e não houve falso positivo;
 
 **Decisão de Caio (2026-12-03):** resposta com o nome do cliente continua sendo conteúdo. Muitas Conversas começam com o bot perguntando como prefere chamá-lo, sem que o cliente necessariamente responda com o nome; não haverá tratamento especial para essa pergunta. 215476800433522 é uma limitação conhecida, não um falso negativo a corrigir.
 
-**Conclusão:** a regra da V10 está incorporada à query de referência v3, após remoção das partes com `body` NULL conforme validado. A V11 abaixo acrescenta as frases de encerramento solicitadas e o filtro para Conversas de teste cuja mensagem do bot contém "Isso é só uma prévia".
+**Conclusão:** a regra foi validada na V10 e as frases de encerramento e o filtro para Conversas de teste foram validados na V11. A regra foi incorporada à query de referência v3, que foi executada e revisada por Caio; os resultados estão acima.
 
 ### V11: validar fragmentos de encerramento e filtro de prévias (executada em 2026-12-03)
 
@@ -1077,7 +1088,7 @@ Na amostra de 20 marcadas, 18 Conversas eram claramente sem conteúdo. As outras
 
 **Decisão de Caio (2026-12-03):** a regra da V11 é aceita como está. Números longos soltos e o botão "Obtenha mais ajuda" ficam como limitações conhecidas; não ajustar a regra nem as consultas nesta etapa.
 
-**Próxima etapa:** Caio executa a query de referência v3 acima e revisa a amostra de até 100 Conversas. A consulta e a regra permanecem inalteradas até essa revisão.
+**Etapa concluída:** a query de referência v3 foi executada por Caio e a amostra de 100 Conversas foi revisada em 2026-12-03. A consulta e a regra permanecem inalteradas; os casos residuais estão documentados como limitações aceitas.
 
 **V1: origem das mensagens das conversas do Intercom com Fin** (executada; resultado no item 1)
 
