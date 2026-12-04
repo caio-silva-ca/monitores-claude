@@ -52,7 +52,7 @@ A Verificação confere as respostas do Fin (`BOT:`) contra a Central de Ajuda, 
 
 ### Contradição
 
-Há Contradição quando o atendente humano diz ao cliente algo incompatível com o que o Fin disse: outro caminho no sistema, outra regra, outro prazo, ou que a orientação do Fin está errada. Complementar o Fin, dar um passo a mais ou resolver o caso por conta própria não é Contradição. Quem estava certo não importa.
+Há Contradição quando o atendente humano diz ao cliente algo incompatível com o que o Fin disse: outro caminho no sistema, outra regra, outro prazo, ou que a orientação do Fin está errada. Complementar o Fin, dar um passo a mais ou resolver o caso por conta própria não é Contradição. Numa negociação, o humano oferecer condição melhor que a do Fin, como desconto maior ou outro prazo, é um passo a mais e não é Contradição, mesmo que o Fin tenha dito que a oferta dele era a melhor possível. Quem estava certo não importa.
 
 Quando houver, registre os **trechos**: o que o Fin disse e o que o humano disse, em citações curtas, com `[nome]` no lugar de nomes de pessoas e empresas.
 
@@ -86,7 +86,7 @@ Grave com a ferramenta Write o arquivo `<pasta>/lote-<primeira posição com 5 d
 }
 ```
 
-As não sinalizadas levam `"criterios": []` e não levam `verificacao` nem `contradicao`. Grave o Veredito da Verificação mesmo quando houver Contradição: a planilha mostra os dois. Grave o ID como texto. Depois, confira o arquivo com:
+As não sinalizadas levam `"criterios": []` e não levam `verificacao` nem `contradicao`. Quando a linha da consulta trouxer `passa_filtros` (teste por IDs), copie o valor para a Conversa no lote, sinalizada ou não. Grave o Veredito da Verificação mesmo quando houver Contradição: a planilha mostra os dois. Grave o ID como texto. Depois, confira o arquivo com:
 
 ```
 python -m ferramentas situacao <pasta>

@@ -17,6 +17,7 @@ Cada subagente grava um lote em <pasta>/lote-*.json, neste formato:
     ]}
 
 As não sinalizadas levam "criterios": [] e não têm verificacao nem contradicao.
+No teste por IDs, cada Conversa leva também "passa_filtros", copiado da consulta.
 
 "posicao" é a linha da Conversa no resultado da consulta, que vem em ordem
 aleatória. As sinalizadas entram na planilha pela ordem da posição, até o alvo.
@@ -25,6 +26,7 @@ aleatória. As sinalizadas entram na planilha pela ordem da posição, até o al
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from datetime import datetime
 from pathlib import Path
@@ -36,7 +38,7 @@ from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.utils import get_column_letter
 
 from .configuracao import RAIZ, VEREDITOS, Monitor, Scorecard, carregar_monitor
-from .consulta import montar_consulta
+from .consulta import montar_consulta, normalizar_ids
 from .nota import calcular_nota
 
 FUSO = ZoneInfo("America/Sao_Paulo")
@@ -50,6 +52,9 @@ CAUSAS = (
     "Outro",
 )
 VEREDITOS_DA_FILA = ("Parcialmente correta", "Incorreta")
+MODOS = ("execucao", "amostra", "ids")
+TESTE_SINALIZADAS = 10  # o teste sorteado mostra 10 sinalizadas...
+TESTE_NAO_SINALIZADAS = 5  # ...e até 5 não sinalizadas, para conferir a sinalização
 
 
 class ErroDeExecucao(Exception):
@@ -79,25 +84,48 @@ def preparar(
     destino: Path | None = None,
     agora: datetime | None = None,
     raiz: Path = RAIZ,
+    modo: str = "execucao",
+    ids: list[str] | None = None,
 ) -> Path:
+    """modo: execucao, amostra (teste sorteado) ou ids (teste com IDs informados).
+
+    O teste aceita Monitor de qualquer status, porque é usado antes de ativar,
+    e não gera planilha: a pasta é descartada no fim (descartar_teste).
+    """
+    if modo not in MODOS:
+        raise ErroDeExecucao(f'Modo "{modo}" não existe. Use um de: {", ".join(MODOS)}.')
+    if (modo == "ids") != bool(ids):
+        raise ErroDeExecucao("Informe IDs de Conversa só no teste por IDs, e nele pelo menos um.")
     monitor, scorecard = carregar_monitor(Path(caminho_monitor), raiz)
-    if monitor.status != "ativo":
+    if modo == "execucao" and monitor.status != "ativo":
         raise ErroDeExecucao(
             f'O Monitor "{monitor.nome}" está {monitor.status} e não pode ser executado.'
         )
+    if modo == "amostra":
+        alvo = TESTE_SINALIZADAS
     if alvo < 1:
         raise ErroDeExecucao("O alvo de Conversas sinalizadas precisa ser pelo menos 1.")
+    try:
+        ids = normalizar_ids(ids) if ids else None
+        consulta = montar_consulta(monitor, raiz, ids=ids)
+    except ValueError as erro:
+        raise ErroDeExecucao(str(erro)) from erro
+    if ids:
+        alvo = len(ids)
 
     agora = agora or datetime.now(FUSO)
     carimbo = agora.strftime("%Y-%m-%d-%H%M")
     destino = Path(destino) if destino else Path.cwd()
-    pasta = destino / PASTA_EXECUCOES / f"{monitor.slug}-{carimbo}"
+    prefixo = "" if modo == "execucao" else "teste-"
+    pasta = destino / PASTA_EXECUCOES / f"{prefixo}{monitor.slug}-{carimbo}"
     pasta.mkdir(parents=True, exist_ok=False)
 
-    (pasta / "consulta.sql").write_text(montar_consulta(monitor, raiz), encoding="utf-8")
+    (pasta / "consulta.sql").write_text(consulta, encoding="utf-8")
     dados = {
         "raiz": str(Path(raiz).resolve()),
         "monitor": str(Path(monitor.caminho).resolve()),
+        "modo": modo,
+        "ids": ids,
         "data_hora": agora.isoformat(timespec="minutes"),
         "carimbo": carimbo,
         "alvo": alvo,
@@ -205,12 +233,17 @@ def situacao(pasta: Path) -> dict:
     proxima = max(posicoes) + 1 if posicoes else 0
     sinalizadas = sum(1 for c in julgadas if c["sinalizada"])
     candidatas = dados.get("candidatas")
+    if dados.get("modo") == "ids":
+        # no teste por IDs, todas as candidatas são julgadas
+        faltam = max((dados["alvo"] if candidatas is None else candidatas) - len(julgadas), 0)
+    else:
+        faltam = max(dados["alvo"] - sinalizadas, 0)
     return {
         "alvo": dados["alvo"],
         "candidatas": candidatas,
         "julgadas": len(julgadas),
         "sinalizadas": sinalizadas,
-        "faltam": max(dados["alvo"] - sinalizadas, 0),
+        "faltam": faltam,
         "proxima_posicao": proxima,
         "lacunas": sorted(set(range(proxima)) - posicoes),
         "esgotou": candidatas is not None and len(julgadas) >= candidatas,
@@ -268,9 +301,102 @@ LARGURAS = {
 }
 
 
+def _avaliar(conversa: dict, scorecard: Scorecard):
+    """Critérios da Conversa sinalizada, pelo nome, e o resultado da Nota."""
+    avaliacao = {c["criterio"]: c for c in conversa.get("criterios", [])}
+    resultado = calcular_nota(
+        scorecard,
+        {n: a["opcao"] for n, a in avaliacao.items()},
+        veredito=conversa["verificacao"]["veredito"],
+        contradicao=conversa["contradicao"]["houve"],
+    )
+    return avaliacao, resultado
+
+
+def _teste(pasta: Path) -> dict:
+    dados = _ler(pasta)
+    if dados.get("modo", "execucao") == "execucao":
+        raise ErroDeExecucao(f"{Path(pasta).name} é uma Execução, não um teste.")
+    return dados
+
+
+def resultado_do_teste(pasta: Path) -> dict:
+    """O que o teste mostra à pessoa, uma entrada por Conversa.
+
+    Amostra: as primeiras 10 sinalizadas e até 5 não sinalizadas, pela posição.
+    IDs: todas as encontradas, e a lista das que a consulta não achou.
+    """
+    pasta = Path(pasta)
+    dados = _teste(pasta)
+    monitor, scorecard = carregar_monitor(Path(dados["monitor"]), Path(dados["raiz"]))
+    julgadas = ler_julgamentos(pasta, scorecard)
+    if dados["modo"] == "amostra":
+        sinalizadas = [c for c in julgadas if c["sinalizada"]][:TESTE_SINALIZADAS]
+        nao = [c for c in julgadas if not c["sinalizada"]][:TESTE_NAO_SINALIZADAS]
+        mostradas = sorted(sinalizadas + nao, key=lambda c: c["posicao"])
+    else:
+        mostradas = julgadas
+
+    conversas = []
+    for conversa in mostradas:
+        item = {
+            "id": str(conversa["intercom_conversation_id"]),
+            "link": conversa["link"],
+            "tipo": "Só Fin" if conversa["tipo_conversa"] == "so_fin" else "Fin e humano",
+            "sinalizada": conversa["sinalizada"],
+            "por_que": conversa.get("justificativa_sinalizacao", ""),
+        }
+        if "passa_filtros" in conversa:
+            item["passa_filtros"] = conversa["passa_filtros"]
+        if conversa["sinalizada"]:
+            avaliacao, resultado = _avaliar(conversa, scorecard)
+            verificacao, contradicao = conversa["verificacao"], conversa["contradicao"]
+            item.update(
+                nota=None if resultado.nota is None else round(resultado.nota, 1),
+                aprovada=resultado.aprovada,
+                zerada_por=resultado.zerada_por,
+                veredito=resultado.veredito,
+                veredito_da_verificacao=verificacao["veredito"],
+                justificativa_do_veredito=verificacao["justificativa"],
+                artigos=_artigos_em_texto(verificacao["artigos"]),
+                contradicao=contradicao["houve"],
+                trechos=contradicao.get("trechos", "") if contradicao["houve"] else "",
+                criterios=[
+                    {"criterio": c.nome, "opcao": avaliacao[c.nome]["opcao"],
+                     "justificativa": avaliacao[c.nome].get("justificativa", "")}
+                    for c in scorecard.criterios
+                ],
+            )
+        conversas.append(item)
+
+    resultado = {
+        "monitor": monitor.nome,
+        "modo": dados["modo"],
+        "candidatas": dados.get("candidatas"),
+        "julgadas": len(julgadas),
+        "sinalizadas": sum(1 for c in julgadas if c["sinalizada"]),
+        "conversas": conversas,
+    }
+    if dados["modo"] == "ids":
+        achadas = {str(c["intercom_conversation_id"]) for c in julgadas}
+        resultado["nao_encontradas"] = [i for i in dados["ids"] if i not in achadas]
+    return resultado
+
+
+def descartar_teste(pasta: Path) -> None:
+    """Apaga a pasta de trabalho do teste. Recusa apagar a de uma Execução."""
+    pasta = Path(pasta)
+    _teste(pasta)
+    if pasta.resolve().parent.name != PASTA_EXECUCOES:
+        raise ErroDeExecucao(f"{pasta} não está em {PASTA_EXECUCOES}/.")
+    shutil.rmtree(pasta)
+
+
 def gerar_planilha(pasta: Path, destino: Path | None = None) -> tuple[Path, dict]:
     pasta = Path(pasta)
     dados = _ler(pasta)
+    if dados.get("modo", "execucao") != "execucao":
+        raise ErroDeExecucao("O teste não gera planilha. Use resultado-teste.")
     monitor, scorecard = carregar_monitor(Path(dados["monitor"]), Path(dados["raiz"]))
     julgadas = ler_julgamentos(pasta, scorecard)
     sinalizadas = [c for c in julgadas if c["sinalizada"]][: dados["alvo"]]
@@ -287,13 +413,7 @@ def gerar_planilha(pasta: Path, destino: Path | None = None) -> tuple[Path, dict
     linhas = []
     resultados = []
     for conversa in sinalizadas:
-        avaliacao = {c["criterio"]: c for c in conversa.get("criterios", [])}
-        resultado = calcular_nota(
-            scorecard,
-            {n: a["opcao"] for n, a in avaliacao.items()},
-            veredito=conversa["verificacao"]["veredito"],
-            contradicao=conversa["contradicao"]["houve"],
-        )
+        avaliacao, resultado = _avaliar(conversa, scorecard)
         resultados.append(resultado)
         linha = _linha_de_conversa(conversa, resultado, dados, data_execucao)
         for criterio in scorecard.criterios:

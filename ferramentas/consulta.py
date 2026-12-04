@@ -11,6 +11,10 @@ para a Execução, sem reescrever o que ela já resolve:
 - tira o LIMIT 100, porque a sinalização pode precisar de mais candidatas;
 - corta transcrições muito longas, para cada uma caber numa chamada.
 
+No teste por IDs (skill testar-monitor), a consulta busca só as Conversas
+informadas, encerradas nos últimos 90 dias, e em vez de filtrar diz em
+passa_filtros se cada uma passaria pelos filtros do Monitor.
+
 Se o texto da query de referência mudar a ponto de uma troca não se aplicar,
 a função falha em vez de gerar uma consulta errada.
 """
@@ -24,6 +28,7 @@ from .configuracao import RAIZ, Monitor
 
 DOC = Path("docs") / "conversas-no-bigquery.md"
 INICIO = "DATETIME_SUB(CURRENT_DATETIME('America/Sao_Paulo'), INTERVAL 30 DAY)"
+INICIO_IDS = "DATETIME_SUB(CURRENT_DATETIME('America/Sao_Paulo'), INTERVAL 90 DAY)"
 LIMITE_TRANSCRICAO = 40000  # caracteres; o p95 medido em 2026-12-04 foi de cerca de 12 mil
 
 COLUNAS_FILTRO = {
@@ -61,32 +66,48 @@ def _lista(valores: list[str]) -> str:
     return ", ".join(literal(v) for v in valores)
 
 
-def condicoes(monitor: Monitor) -> list[str]:
-    linhas = []
+def _expressoes(monitor: Monitor) -> list[tuple[str, str]]:
+    """Os filtros do Monitor, como (expressão, comentário)."""
+    expressoes = []
     if monitor.atendente == "so_fin":
-        linhas.append("AND NOT t.tem_humano  -- Atendente: só Fin")
+        expressoes.append(("NOT t.tem_humano", "Atendente: só Fin"))
     elif monitor.atendente == "fin_e_humano":
-        linhas.append("AND t.tem_humano  -- Atendente: Fin e humano")
+        expressoes.append(("t.tem_humano", "Atendente: Fin e humano"))
     for chave, coluna in COLUNAS_FILTRO.items():
         valores = monitor.filtros.get(chave)
         if valores:
-            linhas.append(f"AND {coluna} IN ({_lista(valores)})")
+            expressoes.append((f"{coluna} IN ({_lista(valores)})", ""))
     tags = monitor.filtros.get("tags")
     if tags:
-        linhas.append(
-            "AND EXISTS (SELECT 1 FROM UNNEST(SPLIT(a.tags, ', ')) AS tag "
-            f"WHERE tag IN ({_lista(tags)}))"
+        expressoes.append((
+            "EXISTS (SELECT 1 FROM UNNEST(SPLIT(a.tags, ', ')) AS tag "
+            f"WHERE tag IN ({_lista(tags)}))",
+            "",
+        ))
+    return expressoes
+
+
+def condicoes(monitor: Monitor) -> list[str]:
+    return [f"AND {e}  -- {c}" if c else f"AND {e}" for e, c in _expressoes(monitor)]
+
+
+def normalizar_ids(ids: list[str]) -> list[str]:
+    limpos = list(dict.fromkeys(str(i).strip() for i in ids if str(i).strip()))
+    invalidos = [i for i in limpos if not i.isdigit()]
+    if invalidos or not limpos:
+        raise ValueError(
+            f"IDs de Conversa precisam ser só números: {', '.join(invalidos) or 'nenhum informado'}."
         )
-    return linhas
+    return limpos
 
 
-def montar_consulta(monitor: Monitor, raiz: Path = RAIZ) -> str:
+def montar_consulta(monitor: Monitor, raiz: Path = RAIZ, ids: list[str] | None = None) -> str:
     sql = query_de_referencia(raiz)
 
     sql = re.sub(r"^DECLARE inicio .*\n+", "", sql, count=1, flags=re.MULTILINE)
     if "DECLARE" in sql:
         raise ValueError("A query de referência tem um DECLARE que a Execução não sabe tirar.")
-    sql = re.sub(r"\binicio\b", INICIO, sql)
+    sql = re.sub(r"\binicio\b", INICIO_IDS if ids else INICIO, sql)
 
     sql = _trocar(
         sql,
@@ -94,6 +115,12 @@ def montar_consulta(monitor: Monitor, raiz: Path = RAIZ) -> str:
         "SELECT intercom_conversation_id, ai_agent_participated, tags,\n"
         "    subjects, subcategory, fin_ai_agent_resolution_state\n",
     )
+    if ids:
+        # um NULL (assunto vazio, por exemplo) conta como não passar
+        filtros = " AND ".join(f"COALESCE({e}, FALSE)" for e, _ in _expressoes(monitor)) or "TRUE"
+        passa_filtros = f"  {filtros} AS passa_filtros,\n"
+    else:
+        passa_filtros = ""
     sql = _trocar(
         sql,
         "  a.tags,\n  t.transcricao\n",
@@ -101,9 +128,61 @@ def montar_consulta(monitor: Monitor, raiz: Path = RAIZ) -> str:
         "  a.subjects AS assunto,\n"
         "  a.subcategory AS subcategoria,\n"
         "  a.fin_ai_agent_resolution_state AS resolucao_fin,\n"
-        f"  LENGTH(t.transcricao) > {LIMITE_TRANSCRICAO} AS transcricao_cortada,\n"
+        + passa_filtros
+        + f"  LENGTH(t.transcricao) > {LIMITE_TRANSCRICAO} AS transcricao_cortada,\n"
         f"  LEFT(t.transcricao, {LIMITE_TRANSCRICAO}) AS transcricao\n",
     )
-    filtros = "".join(f"  {linha}\n" for linha in condicoes(monitor))
-    sql = _trocar(sql, "ORDER BY RAND()\nLIMIT 100", filtros + "ORDER BY RAND()")
+    if ids:
+        fim = f"  AND CAST(t.intercom_conversation_id AS STRING) IN ({_lista(normalizar_ids(ids))})\nORDER BY t.created_at"
+    else:
+        fim = "".join(f"  {linha}\n" for linha in condicoes(monitor)) + "ORDER BY RAND()"
+    sql = _trocar(sql, "ORDER BY RAND()\nLIMIT 100", fim)
     return sql.rstrip() + "\n"
+
+
+def consulta_dos_filtros(tema: str | None = None) -> str:
+    """Valores de cada filtro estruturado nos últimos 30 dias, para a entrevista de criação.
+
+    Com tema (expressão regular, em minúsculas), conta só as Conversas em que o
+    bot ou um humano escreveu algo que casa com ela, para ver por quais valores o
+    tema passa; a linha "total" dá o tamanho do tema e "(vazio)" o que fica sem valor.
+    """
+    if tema is None:
+        do_tema, juntar, vazio = "", "", "WHERE {coluna} IS NOT NULL"
+    else:
+        do_tema = f"""tema AS (
+  SELECT DISTINCT intercom_conversation_id
+  FROM `contaazul-ssbi.silver_serve.ingestion_intercom_conversation_parts`
+  WHERE updated_at >= DATETIME_SUB(CURRENT_DATETIME('America/Sao_Paulo'), INTERVAL 30 DAY)
+    AND JSON_VALUE(author, '$.type') IN ('bot', 'admin')
+    AND part_type NOT IN ('note', 'conversation_summary')
+    AND REGEXP_CONTAINS(LOWER(body), {literal(tema)})
+),
+"""
+        juntar = "\n  JOIN tema USING (intercom_conversation_id)"
+        vazio = ""
+
+    def valor(coluna: str) -> str:
+        return coluna if tema is None else f"IFNULL({coluna}, '(vazio)')"
+
+    total = "\n  UNION ALL SELECT 'total', 'total' FROM conversas" if tema else ""
+    return f"""WITH {do_tema}conversas AS (
+  SELECT intercom_conversation_id, subjects, subcategory,
+    CAST(fin_ai_agent_resolution_state AS STRING) AS resolucao, tags
+  FROM `contaazul-ssbi.silver_serve.ingestion_intercom_conversations`{juntar}
+  WHERE updated_at >= DATETIME_SUB(CURRENT_DATETIME('America/Sao_Paulo'), INTERVAL 30 DAY)
+    AND ai_agent_participated
+),
+valores AS (
+  SELECT 'assunto' AS filtro, {valor('subjects')} AS valor FROM conversas {vazio.format(coluna='subjects')}
+  UNION ALL SELECT 'subcategoria', {valor('subcategory')} FROM conversas {vazio.format(coluna='subcategory')}
+  UNION ALL SELECT 'resolucao_fin', {valor('resolucao')} FROM conversas {vazio.format(coluna='resolucao')}
+  UNION ALL SELECT 'tags', tag FROM conversas, UNNEST(SPLIT(tags, ', ')) AS tag WHERE tag != ''{total}
+),
+contagem AS (
+  SELECT filtro, valor, COUNT(*) AS conversas FROM valores GROUP BY 1, 2
+)
+SELECT filtro, valor, conversas FROM contagem
+QUALIFY ROW_NUMBER() OVER (PARTITION BY filtro ORDER BY conversas DESC) <= 60
+ORDER BY filtro, conversas DESC
+"""

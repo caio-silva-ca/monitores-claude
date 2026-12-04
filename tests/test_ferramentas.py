@@ -15,8 +15,15 @@ from ferramentas.configuracao import (
     carregar_scorecard,
     validar_tudo,
 )
-from ferramentas.consulta import montar_consulta
-from ferramentas.execucao import ErroDeExecucao, gerar_planilha, preparar, situacao
+from ferramentas.consulta import consulta_dos_filtros, montar_consulta
+from ferramentas.execucao import (
+    ErroDeExecucao,
+    descartar_teste,
+    gerar_planilha,
+    preparar,
+    resultado_do_teste,
+    situacao,
+)
 from ferramentas.central import buscar, html_para_texto
 from ferramentas.nota import calcular_nota
 
@@ -286,6 +293,33 @@ class TestConsulta(unittest.TestCase):
         self.assertIn("LEFT(t.transcricao, 40000) AS transcricao", sql)
         self.assertIn("AS transcricao_cortada", sql)
 
+    def test_teste_por_ids_busca_so_os_ids_e_diz_se_passa_nos_filtros(self):
+        monitor, _ = carregar_monitor(self.repo.escrever("monitores/m.md", MONITOR), self.repo.raiz)
+        sql = montar_consulta(monitor, self.repo.raiz, ids=["215477102876811", " 215477106261435 "])
+        self.assertIn(
+            "AND CAST(t.intercom_conversation_id AS STRING) IN ('215477102876811', '215477106261435')", sql
+        )
+        self.assertIn("INTERVAL 90 DAY", sql)
+        self.assertNotIn("ORDER BY RAND()", sql)
+        self.assertIn("COALESCE(NOT t.tem_humano, FALSE) AND COALESCE(a.subjects IN ('Financeiro'), FALSE)", sql)
+        self.assertIn("AS passa_filtros", sql)
+        self.assertNotIn("\n  AND a.subjects IN", sql)  # os filtros não cortam no teste por IDs
+
+    def test_consulta_dos_filtros_com_tema(self):
+        sem_tema = consulta_dos_filtros()
+        self.assertNotIn("tema", sem_tema)
+        self.assertIn("WHERE subjects IS NOT NULL", sem_tema)
+        com_tema = consulta_dos_filtros("nota fiscal|d'a")
+        self.assertIn("REGEXP_CONTAINS(LOWER(body), 'nota fiscal|d\\'a')", com_tema)
+        self.assertIn("JOIN tema USING (intercom_conversation_id)", com_tema)
+        self.assertIn("IFNULL(subjects, '(vazio)')", com_tema)
+        self.assertIn("SELECT 'total', 'total'", com_tema)
+
+    def test_id_que_nao_e_numero_e_recusado(self):
+        monitor, _ = carregar_monitor(self.repo.escrever("monitores/m.md", MONITOR), self.repo.raiz)
+        with self.assertRaises(ValueError):
+            montar_consulta(monitor, self.repo.raiz, ids=["215477102876811", "abc"])
+
 
 class TestExecucao(unittest.TestCase):
     def setUp(self):
@@ -471,6 +505,78 @@ class TestExecucao(unittest.TestCase):
         self.assertEqual(resumo["fila_de_revisao"], 1200)
         faixas = {str(v.sqref) for v in livro["Fila de revisão"].data_validations.dataValidation}
         self.assertEqual(faixas, {"J2:J1201", "K2:K1201"})
+
+
+class TestTeste(unittest.TestCase):
+    """Skill testar-monitor: roda o Monitor sem gerar arquivo."""
+
+    # mesmos ajudantes da TestExecucao, sem herdar os testes dela
+    setUp = TestExecucao.setUp
+    tearDown = TestExecucao.tearDown
+    preparar = TestExecucao.preparar
+    conversa = staticmethod(TestExecucao.conversa)
+    gravar_lote = TestExecucao.gravar_lote
+
+    def preparar_teste(self, ids=None):
+        return preparar(self.monitor, destino=self.saida, agora=self.agora, raiz=self.repo.raiz,
+                        modo="ids" if ids else "amostra", ids=ids)
+
+    def test_amostra_mostra_10_sinalizadas_e_5_nao(self):
+        pasta = self.preparar_teste()
+        self.assertEqual(pasta.name, "teste-m-2026-12-04-1030")
+        self.gravar_lote(pasta, "lote-000.json", [self.conversa(i, i % 2 == 0) for i in range(30)])
+        resultado = resultado_do_teste(pasta)
+        mostradas = resultado["conversas"]
+        self.assertEqual(sum(1 for c in mostradas if c["sinalizada"]), 10)
+        self.assertEqual(sum(1 for c in mostradas if not c["sinalizada"]), 5)
+        self.assertEqual(resultado["julgadas"], 30)
+        sinalizada = next(c for c in mostradas if c["sinalizada"])
+        for campo in ("nota", "veredito", "artigos", "criterios", "por_que"):
+            self.assertIn(campo, sinalizada)
+        self.assertEqual([c["criterio"] for c in sinalizada["criterios"]], ["A", "B", "C"])
+        self.assertNotIn("veredito", next(c for c in mostradas if not c["sinalizada"]))
+
+    def test_amostra_para_com_10_sinalizadas(self):
+        pasta = self.preparar_teste()
+        self.gravar_lote(pasta, "lote-000.json", [self.conversa(i, True) for i in range(10)])
+        self.assertEqual(situacao(pasta)["faltam"], 0)
+
+    def test_ids_julga_todas_e_lista_as_nao_encontradas(self):
+        ids = [str(215000000000000 + i) for i in (0, 1, 7)]
+        pasta = self.preparar_teste(ids=ids)
+        conversas = [self.conversa(0, True), self.conversa(1, False)]
+        conversas[1]["passa_filtros"] = False
+        self.gravar_lote(pasta, "lote-000.json", conversas[:1])
+        self.assertEqual(situacao(pasta)["faltam"], 2)
+        registrar_dados = json.loads((pasta / "execucao.json").read_text(encoding="utf-8"))
+        registrar_dados["candidatas"] = 2
+        (pasta / "execucao.json").write_text(json.dumps(registrar_dados), encoding="utf-8")
+        self.assertEqual(situacao(pasta)["faltam"], 1)
+        self.gravar_lote(pasta, "lote-001.json", conversas[1:])
+        self.assertEqual(situacao(pasta)["faltam"], 0)
+        resultado = resultado_do_teste(pasta)
+        self.assertEqual(len(resultado["conversas"]), 2)
+        self.assertFalse(resultado["conversas"][1]["passa_filtros"])
+        self.assertEqual(resultado["nao_encontradas"], [ids[2]])
+
+    def test_teste_aceita_monitor_arquivado(self):
+        self.repo.escrever("monitores/m.md", MONITOR.replace("status: ativo", "status: arquivado"))
+        self.assertTrue(self.preparar_teste().exists())
+
+    def test_teste_nao_gera_planilha_e_e_descartado(self):
+        pasta = self.preparar_teste()
+        self.gravar_lote(pasta, "lote-000.json", [self.conversa(0, True)])
+        with self.assertRaises(ErroDeExecucao):
+            gerar_planilha(pasta, destino=self.saida)
+        descartar_teste(pasta)
+        self.assertFalse(pasta.exists())
+        self.assertEqual(list(self.saida.glob("*.xlsx")), [])
+
+    def test_descartar_recusa_pasta_de_execucao(self):
+        pasta = self.preparar()
+        with self.assertRaises(ErroDeExecucao):
+            descartar_teste(pasta)
+        self.assertTrue(pasta.exists())
 
 
 class TestCentral(unittest.TestCase):
