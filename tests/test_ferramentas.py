@@ -460,9 +460,17 @@ class TestExecucao(unittest.TestCase):
         self.assertEqual(
             listas['"Artigo desatualizado,Artigo faltando,Fin interpretou mal o artigo,'
                    'Humano contradisse o Fin,Verificação errou,Outro"'],
-            "K2:K1001",
+            "K2:K4",
         )
-        self.assertEqual(listas['"Correta,Parcialmente correta,Incorreta,Sem cobertura"'], "J2:J1001")
+        self.assertEqual(listas['"Correta,Parcialmente correta,Incorreta,Sem cobertura"'], "J2:J4")
+
+    def test_fila_de_revisao_sem_limite(self):
+        conversas = [self.conversa(i, True, veredito="Incorreta") for i in range(1200)]
+        _, resumo, livro, abas = self.planilha(conversas, alvo=1200)
+        self.assertEqual(len(abas["Fila de revisão"]), 1200)
+        self.assertEqual(resumo["fila_de_revisao"], 1200)
+        faixas = {str(v.sqref) for v in livro["Fila de revisão"].data_validations.dataValidation}
+        self.assertEqual(faixas, {"J2:J1201", "K2:K1201"})
 
 
 class TestCentral(unittest.TestCase):

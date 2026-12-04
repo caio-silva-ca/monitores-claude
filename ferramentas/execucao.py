@@ -50,7 +50,6 @@ CAUSAS = (
     "Outro",
 )
 VEREDITOS_DA_FILA = ("Parcialmente correta", "Incorreta")
-LINHAS_COM_LISTA = 1000  # linhas da Fila de revisão com as listas de Veredito revisado e Causa
 
 
 class ErroDeExecucao(Exception):
@@ -322,13 +321,17 @@ def gerar_planilha(pasta: Path, destino: Path | None = None) -> tuple[Path, dict
     for linha in na_fila:
         fila.append([linha.get(c, "") for c in cabecalho_fila])
     _formatar(fila, cabecalho_fila, LARGURAS)
+    # A Fila não tem limite: toda Parcialmente correta e Incorreta entra, e as
+    # listas cobrem exatamente as linhas dela.
     for coluna, opcoes in (("Veredito revisado", VEREDITOS), ("Causa", CAUSAS)):
+        if not na_fila:
+            break
         letra = get_column_letter(cabecalho_fila.index(coluna) + 1)
         lista = DataValidation(type="list", formula1='"' + ",".join(opcoes) + '"', allow_blank=True)
         lista.error = "Escolha um valor da lista."
         lista.showErrorMessage = True
         fila.add_data_validation(lista)
-        lista.add(f"{letra}2:{letra}{LINHAS_COM_LISTA + 1}")
+        lista.add(f"{letra}2:{letra}{len(na_fila) + 1}")
 
     destino = Path(destino) if destino else Path.cwd()
     arquivo = destino / f"{monitor.slug}-{dados['carimbo']}.xlsx"
