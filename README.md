@@ -95,9 +95,24 @@ A Nota é a média das opções ponderada pelos pesos, sem os critérios não po
 
 ## Pré-requisitos
 
+A Execução roda na sessão do Claude Code de quem dispara ([ADR-0001](docs/adr/0001-claude-code-como-motor-de-execucao.md)). Por isso, cada pessoa prepara o próprio computador e a própria conta uma vez, antes da primeira Execução.
+
 - Claude Code aberto na pasta do repositório.
-- Python 3.10 ou mais novo, com as dependências: `python -m pip install --user -r requirements.txt`.
-- Conector **Google Cloud BigQuery** autorizado no claude.ai, com leitura no projeto `contaazul-ssbi`, para ler as tabelas `silver_serve.ingestion_intercom_conversation_parts` e `ingestion_intercom_conversations`. Para conferir, rode `/mcp` no início da sessão.
+- **Python 3.10 ou mais novo.** Instale pela Microsoft Store ou pelo [python.org](https://www.python.org/downloads/). Para conferir, rode no terminal:
+
+  ```
+  python --version
+  where.exe python
+  ```
+
+  O primeiro comando mostra a versão. O segundo lista os Pythons instalados, e o primeiro da lista é o que o terminal usa. Ter mais de um instalado não atrapalha, desde que as dependências estejam no que aparece primeiro.
+- **As dependências do Python**, listadas em `requirements.txt`. Na primeira Execução, a skill pede permissão e as instala sozinha. Para instalar à mão:
+
+  ```
+  python -m pip install --user -r requirements.txt
+  ```
+
+- **O conector Google Cloud BigQuery** autorizado no claude.ai da pessoa, com leitura no projeto `contaazul-ssbi`, para ler as tabelas `silver_serve.ingestion_intercom_conversation_parts` e `ingestion_intercom_conversations`. Para conferir, rode `/mcp` no início da sessão.
 - Para trabalhar nas issues sem o `gh` instalado: um token fine-grained do GitHub no `.env` (já ignorado pelo git), assim:
 
   ```
