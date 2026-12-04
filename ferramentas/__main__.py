@@ -9,7 +9,16 @@ from pathlib import Path
 
 from .central import buscar, ler_artigo
 from .configuracao import RAIZ, ErroDeConfiguracao, validar_tudo
-from .execucao import ErroDeExecucao, gerar_planilha, preparar, registrar, situacao
+from .consulta import consulta_dos_filtros
+from .execucao import (
+    ErroDeExecucao,
+    descartar_teste,
+    gerar_planilha,
+    preparar,
+    registrar,
+    resultado_do_teste,
+    situacao,
+)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -24,6 +33,19 @@ def main(argv: list[str] | None = None) -> int:
     p = comandos.add_parser("preparar", help="valida o Monitor e cria a pasta da Execução")
     p.add_argument("monitor", type=Path)
     p.add_argument("--alvo", type=int, default=100, help="Conversas sinalizadas a juntar (padrão 100)")
+
+    p = comandos.add_parser("preparar-teste", help="cria a pasta de um teste do Monitor, sem planilha")
+    p.add_argument("monitor", type=Path)
+    p.add_argument("--ids", help="IDs de Conversa separados por vírgula; sem eles, a amostra é sorteada")
+
+    p = comandos.add_parser("resultado-teste", help="o que o teste mostra, uma entrada por Conversa")
+    p.add_argument("pasta", type=Path)
+
+    p = comandos.add_parser("descartar-teste", help="apaga a pasta de trabalho do teste")
+    p.add_argument("pasta", type=Path)
+
+    p = comandos.add_parser("consulta-filtros", help="SQL com os valores de cada filtro estruturado")
+    p.add_argument("--tema", help="expressão regular: conta só as Conversas em que o bot ou um humano a escreveu")
 
     p = comandos.add_parser("registrar", help="guarda o job da consulta das candidatas")
     p.add_argument("pasta", type=Path)
@@ -57,6 +79,17 @@ def main(argv: list[str] | None = None) -> int:
         elif args.comando == "preparar":
             pasta = preparar(args.monitor, alvo=args.alvo)
             print(json.dumps({"pasta": str(pasta), "consulta": str(pasta / "consulta.sql")}, ensure_ascii=False))
+        elif args.comando == "preparar-teste":
+            ids = args.ids.split(",") if args.ids else None
+            pasta = preparar(args.monitor, modo="ids" if ids else "amostra", ids=ids)
+            print(json.dumps({"pasta": str(pasta), "consulta": str(pasta / "consulta.sql")}, ensure_ascii=False))
+        elif args.comando == "resultado-teste":
+            print(json.dumps(resultado_do_teste(args.pasta), ensure_ascii=False, indent=1))
+        elif args.comando == "descartar-teste":
+            descartar_teste(args.pasta)
+            print(f"Pasta do teste apagada: {args.pasta}")
+        elif args.comando == "consulta-filtros":
+            print(consulta_dos_filtros(args.tema))
         elif args.comando == "registrar":
             dados = registrar(args.pasta, args.job_id, args.local, args.candidatas)
             print(json.dumps(dados, ensure_ascii=False))

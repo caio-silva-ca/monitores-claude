@@ -4,17 +4,16 @@ Avaliação da qualidade das **Conversas** atendidas pelo **Fin** no Intercom. �
 
 Os Monitores funcionam como os do Fin: selecionam Conversas por filtros e **Critérios de sinalização** e dão uma **Nota** a cada uma com um **Scorecard**. Há uma melhoria principal: toda Conversa avaliada passa por uma **Verificação**, que confere se as respostas do Fin estão corretas segundo a [Central de Ajuda](https://ajuda.contaazul.com/hc/pt-br) e mostra os **Artigos de referência** usados.
 
-> **Status:** em construção. O desenho está fechado ([spec #1](https://github.com/caio-silva-ca/monitores-claude/issues/1)) e a base de dados já está levantada e validada ([#2](https://github.com/caio-silva-ca/monitores-claude/issues/2) e [#6](https://github.com/caio-silva-ca/monitores-claude/issues/6)). A skill de Execução já faz a Verificação, a Contradição e a Fila de revisão ([#3](https://github.com/caio-silva-ca/monitores-claude/issues/3) e [#4](https://github.com/caio-silva-ca/monitores-claude/issues/4)); a próxima etapa são as skills de testar e de criar/editar ([#5](https://github.com/caio-silva-ca/monitores-claude/issues/5)). Veja [Andamento](#andamento).
+> **Status:** em construção. O desenho está fechado ([spec #1](https://github.com/caio-silva-ca/monitores-claude/issues/1)) e a base de dados já está levantada e validada ([#2](https://github.com/caio-silva-ca/monitores-claude/issues/2) e [#6](https://github.com/caio-silva-ca/monitores-claude/issues/6)). As skills de Execução, com Verificação, Contradição e Fila de revisão ([#3](https://github.com/caio-silva-ca/monitores-claude/issues/3) e [#4](https://github.com/caio-silva-ca/monitores-claude/issues/4)), de teste e de configuração ([#5](https://github.com/caio-silva-ca/monitores-claude/issues/5)) estão prontas. Veja [Andamento](#andamento).
 
 ## Em resumo
 
-Quando tudo estiver pronto, tudo acontece numa conversa com o Claude, sem tela nova e sem programação:
+Tudo acontece numa conversa com o Claude, sem tela nova e sem programação:
 
 1. **Criar um Monitor.** Você diz o que quer acompanhar, por exemplo "conversas sobre nota fiscal". O Claude faz uma entrevista e monta o Monitor: os critérios, escritos em português, que decidem quais Conversas entram, e a régua (Scorecard) com que elas são avaliadas. Dá para reaproveitar uma régua que já existe.
-2. **Testar antes de usar.** O Claude roda o Monitor em cerca de 10 Conversas e mostra o resultado de cada uma. Você marca o que ficou certo ou errado, e ele mostra a taxa de acerto e sugere uma redação melhor para os critérios. O teste não grava nada.
-3. **Aprovação.** O Monitor só passa a valer depois que um colega revisa e aprova o PR.
-4. **Rodar quando quiser.** O Claude sorteia Conversas do último mês e usa a IA para julgar os critérios até juntar 100 que se encaixam no Monitor. Antes, filtros simples e sem IA (canal, equipe, tags) já reduzem a lista, e as Conversas em que o cliente não perguntou nada ficam de fora.
-5. **Receber a planilha.** Cada rodada gera uma planilha com a Nota de cada Conversa, se o Fin respondeu certo segundo a Central de Ajuda (com o artigo e o motivo), se um atendente humano contradisse o Fin e uma aba só com os casos que precisam de revisão humana.
+2. **Testar antes de usar.** O Claude roda o Monitor em 10 Conversas sinalizadas e 5 não sinalizadas, ou nas Conversas que você indicar, e mostra o resultado de cada uma. Você marca o que ficou certo ou errado, e ele mostra a taxa de acerto e sugere uma redação melhor para os critérios. O teste não gera planilha.
+3. **Rodar quando quiser.** O Claude sorteia Conversas do último mês e usa a IA para julgar os critérios até juntar 100 que se encaixam no Monitor. Antes, filtros simples e sem IA (canal, equipe, tags) já reduzem a lista, e as Conversas em que o cliente não perguntou nada ficam de fora.
+4. **Receber a planilha.** Cada rodada gera uma planilha com a Nota de cada Conversa, se o Fin respondeu certo segundo a Central de Ajuda (com o artigo e o motivo), se um atendente humano contradisse o Fin e uma aba só com os casos que precisam de revisão humana.
 
 ## Como funciona
 
@@ -42,8 +41,8 @@ Cada Execução é independente: não reaproveita nada de Execuções anteriores
 
 | Skill | O que faz | Situação |
 |---|---|---|
-| Criar/editar | Entrevista a pessoa, grava o Monitor e o Scorecard em Markdown, roda o teste e abre um PR. A configuração só vale depois do merge. | planejada (#5) |
-| Testar | Roda o Monitor em cerca de 10 Conversas sorteadas, ou em IDs informados. Não grava nada. Você marca cada resultado como certo ou errado e recebe sugestões de redação. | planejada (#5) |
+| Configurar | Cria, edita ou arquiva um Monitor e o Scorecard dele por entrevista, valida os arquivos e roda o teste. Não faz commit nem abre PR. Peça "crie um Monitor de conversas sobre nota fiscal". | pronta (#5) |
+| Testar | Roda o Monitor em 10 Conversas sinalizadas e 5 não sinalizadas, sorteadas, ou nos IDs informados. Não gera planilha. Você marca cada resultado como certo ou errado e recebe a taxa de acerto e sugestões de redação. Peça "teste o Monitor lancamentos-nao-aparecem". | pronta (#5) |
 | Executar | Roda um Monitor `ativo` e gera a planilha da Execução. Peça "execute o Monitor lancamentos-nao-aparecem". | pronta (#3, #4) |
 
 ## Estrutura
@@ -56,6 +55,8 @@ docs/adr/                        decisões de arquitetura
 docs/agents/                     configuração das skills de engenharia (issues, labels, docs)
 .github/copilot-instructions.md  instruções para o Copilot trabalhar no repositório
 .claude/skills/executar-monitor/ skill de Execução e instruções dos subagentes que julgam as Conversas
+.claude/skills/testar-monitor/   skill de teste de um Monitor
+.claude/skills/configurar-monitor/ skill de criar, editar e arquivar Monitores e Scorecards
 monitores/                       configurações dos Monitores
 scorecards/                      configurações dos Scorecards
 ferramentas/                     validação, Nota, consulta, busca na Central de Ajuda e planilha (python -m ferramentas)
@@ -131,7 +132,7 @@ A ordem é esta, e cada issue depende da anterior:
    - ✅ [#6](https://github.com/caio-silva-ca/monitores-claude/issues/6): tirar do sorteio as Conversas sem conteúdo. Na amostra de 100, elas caíram de cerca de 10 para 4; os casos que restam estão documentados como limitações conhecidas.
 2. ✅ [#3](https://github.com/caio-silva-ca/monitores-claude/issues/3): Execução de ponta a ponta, com Monitor e Scorecard em Markdown, sinalização, Nota e .xlsx.
 3. ✅ [#4](https://github.com/caio-silva-ca/monitores-claude/issues/4): Verificação na Central de Ajuda, Contradição e Fila de revisão.
-4. [#5](https://github.com/caio-silva-ca/monitores-claude/issues/5): skills de testar e de criar/editar.
+4. ✅ [#5](https://github.com/caio-silva-ca/monitores-claude/issues/5): skills de testar e de criar/editar.
 
 Para implementar uma issue, abra uma sessão do Claude Code nesta pasta e peça:
 

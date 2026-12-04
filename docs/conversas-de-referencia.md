@@ -1,6 +1,6 @@
 # Conversas de referência
 
-Conversas reais com resultado esperado conhecido, para conferir a Verificação e a Contradição sempre que as instruções de julgamento mudarem (`.claude/skills/executar-monitor/julgar-lote.md`). A skill de testes (#5) vai poder rodá-las pelo ID.
+Conversas reais com resultado esperado conhecido, para conferir a Verificação e a Contradição sempre que as instruções de julgamento mudarem (`.claude/skills/executar-monitor/julgar-lote.md`). Para rodá-las, peça o teste de um Monitor com esses IDs (skill testar-monitor, `python -m ferramentas preparar-teste <monitor> --ids <id>,<id>`).
 
 Cite só o `intercom_conversation_id`: as transcrições trazem nomes sem máscara. Os cinco casos da tabela foram conferidos por Caio no Intercom em 2026-12-04.
 
@@ -17,6 +17,10 @@ Cite só o `intercom_conversation_id`: as transcrições trazem nomes sem másca
 Também apareceu na busca e serve para conferir um caso de fronteira; ainda não foi conferido:
 
 - **Sem cobertura com Contradição:** [215477088616750](https://app.intercom.com/a/inbox/x4vo131o/inbox/conversation/215477088616750). Nenhum Artigo trata de desconto na renovação, mas o humano informa valores diferentes dos do Fin; o Veredito final é Incorreta.
+
+## Casos de regras ajustadas
+
+- **Escalonamento de desconto não é Contradição:** [215477150354968](https://app.intercom.com/a/inbox/x4vo131o/inbox/conversation/215477150354968). O Fin oferece descontos na renovação e diz que o último é o melhor possível; o humano depois oferece valores menores. Esperado: sem Contradição, Veredito da Verificação (Correta). Conferida por Caio em 2026-12-04, no teste do Monitor de descontos, que levou à regra de negociação em `julgar-lote.md`.
 
 ## Como foram encontradas (2026-12-04)
 
