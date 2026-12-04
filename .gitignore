@@ -2,3 +2,7 @@
 .env
 
 *.xlsx
+
+# pastas de trabalho das Execuções
+.execucoes/
+__pycache__/
