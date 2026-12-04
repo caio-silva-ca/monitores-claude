@@ -1,6 +1,7 @@
 ---
 nome: Atendimento do Fin
 limite_aprovacao: 70
+peso_veredito: 50
 criterios:
   - nome: Entendimento do problema
     peso: 25
@@ -51,6 +52,8 @@ criterios:
 ---
 
 # Atendimento do Fin
+
+O Veredito da Verificação entra na Nota como critério crítico implícito, com peso 50: Correta vale 100%, Parcialmente correta 50%, Incorreta zera a Nota e Sem cobertura fica fora da conta. Os critérios abaixo não julgam se a orientação está certa segundo a Central de Ajuda, que é o papel da Verificação.
 
 Avalia as respostas do Fin, que aparecem na transcrição como `BOT:`. As mensagens de workflow também aparecem como `BOT:`, porque os dados não separam as duas; trate menus e mensagens automáticas como parte do atendimento do Fin. As mensagens de `ATENDIMENTO HUMANO:` não são avaliadas, exceto para saber se o encaminhamento fez sentido.
 

@@ -7,6 +7,7 @@ import json
 import sys
 from pathlib import Path
 
+from .central import buscar, ler_artigo
 from .configuracao import RAIZ, ErroDeConfiguracao, validar_tudo
 from .execucao import ErroDeExecucao, gerar_planilha, preparar, registrar, situacao
 
@@ -36,6 +37,13 @@ def main(argv: list[str] | None = None) -> int:
     p = comandos.add_parser("planilha", help="calcula as Notas e grava o .xlsx")
     p.add_argument("pasta", type=Path)
 
+    p = comandos.add_parser("buscar-artigos", help="busca Artigos na Central de Ajuda")
+    p.add_argument("consulta")
+    p.add_argument("--quantidade", type=int, default=5)
+
+    p = comandos.add_parser("artigo", help="lê um Artigo da Central de Ajuda pelo id")
+    p.add_argument("id", type=int)
+
     args = parser.parse_args(argv)
     try:
         if args.comando == "validar":
@@ -57,6 +65,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args.comando == "planilha":
             _, resumo = gerar_planilha(args.pasta)
             print(json.dumps(resumo, ensure_ascii=False))
+        elif args.comando == "buscar-artigos":
+            print(json.dumps(buscar(args.consulta, args.quantidade), ensure_ascii=False, indent=1))
+        elif args.comando == "artigo":
+            print(json.dumps(ler_artigo(args.id), ensure_ascii=False, indent=1))
     except ErroDeConfiguracao as erro:
         print("Configuração inválida:", file=sys.stderr)
         for linha in erro.erros:

@@ -20,8 +20,17 @@ STATUS = ("ativo", "arquivado")
 FILTROS = ("tags", "assunto", "subcategoria", "resolucao_fin")
 NAO_PONTUADO = "nao_pontuado"
 
+# Veredito da Verificação: entra em todo Scorecard como critério crítico implícito (ADR-0002)
+CRITERIO_VEREDITO = "Veredito"
+VEREDITOS = {
+    "Correta": 100.0,
+    "Parcialmente correta": 50.0,
+    "Incorreta": 0.0,
+    "Sem cobertura": None,
+}
+
 CAMPOS_MONITOR = {"nome", "scorecard", "atendente", "status", "filtros"}
-CAMPOS_SCORECARD = {"nome", "limite_aprovacao", "criterios"}
+CAMPOS_SCORECARD = {"nome", "limite_aprovacao", "peso_veredito", "criterios"}
 CAMPOS_CRITERIO = {"nome", "peso", "critico", "opcoes"}
 CAMPOS_OPCAO = {"rotulo", "valor"}
 
@@ -62,7 +71,17 @@ class Scorecard:
     caminho: Path
     nome: str
     limite_aprovacao: float
+    peso_veredito: float
     criterios: list[Criterio]
+
+    def criterio_veredito(self) -> Criterio:
+        return Criterio(
+            nome=CRITERIO_VEREDITO,
+            peso=self.peso_veredito,
+            critico=True,
+            opcoes=[Opcao(rotulo=r, valor=v) for r, v in VEREDITOS.items()],
+            descricao="Veredito da Verificação das respostas do Fin contra a Central de Ajuda.",
+        )
 
 
 @dataclass
@@ -130,6 +149,9 @@ def carregar_scorecard(caminho: Path) -> Scorecard:
     limite = dados.get("limite_aprovacao")
     if not _numero(limite) or not 0 <= limite <= 100:
         erros.append(f"{nome_arquivo}: limite_aprovacao precisa ser um número de 0 a 100.")
+    peso_veredito = dados.get("peso_veredito")
+    if not _numero(peso_veredito) or not 0 <= peso_veredito <= 100:
+        erros.append(f"{nome_arquivo}: peso_veredito precisa ser um número de 0 a 100.")
 
     criterios_brutos = dados.get("criterios")
     if not isinstance(criterios_brutos, list) or not criterios_brutos:
@@ -151,6 +173,8 @@ def carregar_scorecard(caminho: Path) -> Scorecard:
             erros.append(f"{rotulo}: falta o nome.")
         elif nome in nomes_vistos:
             erros.append(f"{rotulo}: nome repetido.")
+        elif nome == CRITERIO_VEREDITO:
+            erros.append(f'{rotulo}: o nome "{CRITERIO_VEREDITO}" é reservado ao Veredito da Verificação.')
         nomes_vistos.add(nome)
 
         peso = bruto.get("peso")
@@ -208,7 +232,8 @@ def carregar_scorecard(caminho: Path) -> Scorecard:
         )
 
     if criterios and all(_numero(c.get("peso")) for c in criterios_brutos if isinstance(c, dict)):
-        if sum(c.peso for c in criterios) <= 0:
+        extra = peso_veredito if _numero(peso_veredito) else 0
+        if sum(c.peso for c in criterios) + extra <= 0:
             erros.append(f"{nome_arquivo}: a soma dos pesos precisa ser maior que 0.")
 
     if erros:
@@ -218,6 +243,7 @@ def carregar_scorecard(caminho: Path) -> Scorecard:
         caminho=caminho,
         nome=dados["nome"],
         limite_aprovacao=float(limite),
+        peso_veredito=float(peso_veredito),
         criterios=criterios,
     )
 
