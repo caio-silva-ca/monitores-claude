@@ -4,7 +4,7 @@ Avaliação da qualidade das **Conversas** atendidas pelo **Fin** no Intercom. �
 
 Os Monitores funcionam como os do Fin: selecionam Conversas por filtros e **Critérios de sinalização** e dão uma **Nota** a cada uma com um **Scorecard**. Há uma melhoria principal: toda Conversa avaliada passa por uma **Verificação**, que confere se as respostas do Fin estão corretas segundo a [Central de Ajuda](https://ajuda.contaazul.com/hc/pt-br) e mostra os **Artigos de referência** usados.
 
-> **Status:** em construção. O desenho está fechado ([spec #1](https://github.com/caio-silva-ca/monitores-claude/issues/1)) e a base de dados já está levantada e validada ([#2](https://github.com/caio-silva-ca/monitores-claude/issues/2) e [#6](https://github.com/caio-silva-ca/monitores-claude/issues/6)). A próxima etapa é a primeira Execução de ponta a ponta ([#3](https://github.com/caio-silva-ca/monitores-claude/issues/3)). Veja [Andamento](#andamento).
+> **Status:** em construção. O desenho está fechado ([spec #1](https://github.com/caio-silva-ca/monitores-claude/issues/1)) e a base de dados já está levantada e validada ([#2](https://github.com/caio-silva-ca/monitores-claude/issues/2) e [#6](https://github.com/caio-silva-ca/monitores-claude/issues/6)). A skill de Execução existe, ainda sem Verificação ([#3](https://github.com/caio-silva-ca/monitores-claude/issues/3)); a próxima etapa é a Verificação ([#4](https://github.com/caio-silva-ca/monitores-claude/issues/4)). Veja [Andamento](#andamento).
 
 ## Em resumo
 
@@ -38,13 +38,13 @@ Uma **Execução** roda um único Monitor e faz isto:
 
 Cada Execução é independente: não reaproveita nada de Execuções anteriores.
 
-## Skills (planejadas)
+## Skills
 
-| Skill | O que faz |
-|---|---|
-| Criar/editar | Entrevista a pessoa, grava o Monitor e o Scorecard em Markdown, roda o teste e abre um PR. A configuração só vale depois do merge. |
-| Testar | Roda o Monitor em cerca de 10 Conversas sorteadas, ou em IDs informados. Não grava nada. Você marca cada resultado como certo ou errado e recebe sugestões de redação. |
-| Executar | Roda um Monitor `ativo` e gera a planilha da Execução. |
+| Skill | O que faz | Situação |
+|---|---|---|
+| Criar/editar | Entrevista a pessoa, grava o Monitor e o Scorecard em Markdown, roda o teste e abre um PR. A configuração só vale depois do merge. | planejada (#5) |
+| Testar | Roda o Monitor em cerca de 10 Conversas sorteadas, ou em IDs informados. Não grava nada. Você marca cada resultado como certo ou errado e recebe sugestões de redação. | planejada (#5) |
+| Executar | Roda um Monitor `ativo` e gera a planilha da Execução. Peça "execute o Monitor lancamentos-nao-aparecem". | pronta, sem Verificação (#3) |
 
 ## Estrutura
 
@@ -54,14 +54,50 @@ docs/conversas-no-bigquery.md    Conversas no BigQuery: query de referência e v
 docs/adr/                        decisões de arquitetura
 docs/agents/                     configuração das skills de engenharia (issues, labels, docs)
 .github/copilot-instructions.md  instruções para o Copilot trabalhar no repositório
-monitores/                       configurações dos Monitores (a criar)
-scorecards/                      configurações dos Scorecards (a criar)
+.claude/skills/executar-monitor/ skill de Execução e instruções dos subagentes que julgam as Conversas
+monitores/                       configurações dos Monitores
+scorecards/                      configurações dos Scorecards
+ferramentas/                     validação, Nota, consulta e planilha (python -m ferramentas)
+tests/                           testes (python -m unittest)
 ```
+
+### Monitor
+
+Markdown com frontmatter, em `monitores/<slug>.md`. O corpo traz os Critérios de sinalização.
+
+```yaml
+nome: Lançamentos não aparecem
+scorecard: atendimento-do-fin   # arquivo scorecards/atendimento-do-fin.md
+atendente: qualquer             # so_fin, fin_e_humano ou qualquer
+status: ativo                   # ativo ou arquivado
+filtros:                        # opcionais; cada um aceita uma lista de valores
+  assunto: [Financeiro]         # também: subcategoria, resolucao_fin, tags
+```
+
+### Scorecard
+
+Markdown com frontmatter, em `scorecards/<slug>.md`. O corpo traz uma seção `## <nome do critério>` com a descrição de cada critério.
+
+```yaml
+nome: Atendimento do Fin
+limite_aprovacao: 70
+criterios:
+  - nome: Clareza
+    peso: 10                # de 0 a 100, relativo aos outros
+    critico: false          # crítico com a opção de 0% zera a Nota
+    opcoes:                 # pelo menos 2
+      - {rotulo: Clara, valor: 100}
+      - {rotulo: Confusa, valor: 0}
+      - {rotulo: Não se aplica, valor: nao_pontuado}
+```
+
+A Nota é a média das opções ponderada pelos pesos, sem os critérios não pontuados; 100×60 + 50×30 + 100×10 sobre 100 dá 85%. Para conferir os arquivos, rode `python -m ferramentas validar`.
 
 ## Pré-requisitos
 
 - Claude Code aberto na pasta do repositório.
-- Conector **Blue** autorizado no claude.ai, para ler no BigQuery as tabelas `contaazul-ssbi.silver_serve.ingestion_intercom_conversation_parts` e `ingestion_intercom_conversations`. Para conferir, rode `/mcp` no início da sessão.
+- Python 3.10 ou mais novo, com as dependências: `python -m pip install --user -r requirements.txt`.
+- Conector **Google Cloud BigQuery** autorizado no claude.ai, com leitura no projeto `contaazul-ssbi`, para ler as tabelas `silver_serve.ingestion_intercom_conversation_parts` e `ingestion_intercom_conversations`. Para conferir, rode `/mcp` no início da sessão.
 - Para trabalhar nas issues sem o `gh` instalado: um token fine-grained do GitHub no `.env` (já ignorado pelo git), assim:
 
   ```
@@ -76,7 +112,7 @@ A ordem é esta, e cada issue depende da anterior:
 
 1. ✅ [#2](https://github.com/caio-silva-ca/monitores-claude/issues/2): levantar a tabela de Conversas no BigQuery e fechar os filtros estruturados.
    - ✅ [#6](https://github.com/caio-silva-ca/monitores-claude/issues/6): tirar do sorteio as Conversas sem conteúdo. Na amostra de 100, elas caíram de cerca de 10 para 4; os casos que restam estão documentados como limitações conhecidas.
-2. [#3](https://github.com/caio-silva-ca/monitores-claude/issues/3): Execução de ponta a ponta, com Monitor e Scorecard em Markdown, sinalização, Nota e .xlsx.
+2. ✅ [#3](https://github.com/caio-silva-ca/monitores-claude/issues/3): Execução de ponta a ponta, com Monitor e Scorecard em Markdown, sinalização, Nota e .xlsx.
 3. [#4](https://github.com/caio-silva-ca/monitores-claude/issues/4): Verificação na Central de Ajuda, Contradição e Fila de revisão.
 4. [#5](https://github.com/caio-silva-ca/monitores-claude/issues/5): skills de testar e de criar/editar.
 

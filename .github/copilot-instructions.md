@@ -1,6 +1,6 @@
 # Instruções para o Copilot
 
-Este repositório define os **Monitores**: a avaliação automática da qualidade das **Conversas** de atendimento da Conta Azul no Intercom, tanto do Fin quanto de atendentes humanos. Ainda não há código; o trabalho é levantar dados, decidir regras e documentar.
+Este repositório define os **Monitores**: a avaliação automática da qualidade das **Conversas** de atendimento da Conta Azul no Intercom, tanto do Fin quanto de atendentes humanos. O código fica em `ferramentas/` (validação, Nota, consulta e planilha), com testes em `tests/`; rode `python -m unittest` antes de abrir o PR. As skills ficam em `.claude/skills/`.
 
 Antes de qualquer tarefa, leia:
 

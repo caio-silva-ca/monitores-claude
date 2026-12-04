@@ -396,6 +396,10 @@ LIMIT 100
 
 Aqui o tipo da Conversa vem de haver mensagem de `admin` na conversa, e não da coluna `conversation_human_client`.
 
+**A Execução usa este bloco como fonte.** A skill `executar-monitor` lê o bloco sql acima e o adapta em `ferramentas/consulta.py`: tira o `DECLARE`, aplica os filtros do Monitor, tira o `LIMIT 100` e corta transcrições acima de 40 mil caracteres. Ao editar a query, rode `python -m unittest`: se a adaptação não encontrar algum trecho, os testes falham em vez de gerar uma consulta errada.
+
+**Executada pelo conector do BigQuery em 2026-12-04:** só com as contagens, a query devolveu 25.464 Conversas (12.578 só Fin e 12.886 Fin e humano) e processou 1,5 GB. Com o filtro de assunto Financeiro, que é o do Monitor de exemplo, ficaram 3.015 candidatas. A transcrição tem em média cerca de 4.900 caracteres; o p95 fica entre 8 e 13 mil, conforme o assunto, e a maior passou de 900 mil.
+
 **A versão 1 foi executada por Caio em 2026-12-03:** devolveu 100 Conversas, com os dois tipos (`so_fin` e `fin_e_humano`) e as transcrições completas, inclusive das conversas que a tabela concatenada perdia.
 
 **A versão 2 foi executada por Caio em 2026-12-03:** devolveu 100 Conversas, com os dois tipos. Nenhuma transcrição traz "Nome da Pesquisa:", "<b>Question</b>" ou "Clique em Recomeçar", então os filtros funcionaram. Na revisão da V10, foi identificada uma Conversa de teste cujo autor não é "Preview User"; por isso a v3 também filtra a mensagem de prévia. O que ainda aparece:
