@@ -10,8 +10,13 @@ Cada subagente grava um lote em <pasta>/lote-*.json, neste formato:
        "tipo_conversa": "so_fin",
        "sinalizada": true,
        "justificativa_sinalizacao": "...",
-       "criterios": [{"criterio": "...", "opcao": "...", "justificativa": "..."}]}
+       "criterios": [{"criterio": "...", "opcao": "...", "justificativa": "..."}],
+       "verificacao": {"veredito": "Correta", "justificativa": "...",
+                       "artigos": [{"titulo": "...", "link": "...", "editado_em": "2026-11-10"}]},
+       "contradicao": {"houve": false, "trechos": ""}}
     ]}
+
+As não sinalizadas levam "criterios": [] e não têm verificacao nem contradicao.
 
 "posicao" é a linha da Conversa no resultado da consulta, que vem em ordem
 aleatória. As sinalizadas entram na planilha pela ordem da posição, até o alvo.
@@ -26,15 +31,25 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from openpyxl import Workbook
-from openpyxl.styles import Font
+from openpyxl.styles import Alignment, Font
+from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.utils import get_column_letter
 
-from .configuracao import RAIZ, Monitor, Scorecard, carregar_monitor
+from .configuracao import RAIZ, VEREDITOS, Monitor, Scorecard, carregar_monitor
 from .consulta import montar_consulta
 from .nota import calcular_nota
 
 FUSO = ZoneInfo("America/Sao_Paulo")
 PASTA_EXECUCOES = ".execucoes"
+CAUSAS = (
+    "Artigo desatualizado",
+    "Artigo faltando",
+    "Fin interpretou mal o artigo",
+    "Humano contradisse o Fin",
+    "Verificação errou",
+    "Outro",
+)
+VEREDITOS_DA_FILA = ("Parcialmente correta", "Incorreta")
 
 
 class ErroDeExecucao(Exception):
@@ -140,10 +155,46 @@ def ler_julgamentos(pasta: Path, scorecard: Scorecard) -> list[dict]:
                     if set(escolhas) != set(nomes):
                         faltam = ", ".join(sorted(set(nomes) - set(escolhas)))
                         raise ValueError(f"faltam critérios: {faltam}.")
+                    _conferir_verificacao(conversa)
                 except ValueError as erro:
                     raise ErroDeExecucao(f"{arquivo.name}: posição {posicao}: {erro}") from erro
             julgadas[posicao] = conversa
     return [julgadas[p] for p in sorted(julgadas)]
+
+
+def _conferir_verificacao(conversa: dict) -> None:
+    verificacao = conversa.get("verificacao")
+    if not isinstance(verificacao, dict):
+        raise ValueError("falta a verificacao.")
+    veredito = verificacao.get("veredito")
+    if veredito not in VEREDITOS:
+        raise ValueError(f'Veredito "{veredito}" não existe. Use um de: {", ".join(VEREDITOS)}.')
+    if not str(verificacao.get("justificativa", "")).strip():
+        raise ValueError("falta a justificativa do Veredito.")
+    artigos = verificacao.get("artigos")
+    if not isinstance(artigos, list) or not all(
+        isinstance(a, dict) and a.get("titulo") and a.get("link") for a in artigos
+    ):
+        raise ValueError("artigos precisa ser uma lista com titulo e link.")
+    if veredito != "Sem cobertura" and not artigos:
+        raise ValueError(f"um Veredito {veredito} precisa de pelo menos um Artigo de referência.")
+
+    contradicao = conversa.get("contradicao")
+    if not isinstance(contradicao, dict) or not isinstance(contradicao.get("houve"), bool):
+        raise ValueError("falta contradicao.houve (true ou false).")
+    if contradicao["houve"]:
+        if conversa["tipo_conversa"] != "fin_e_humano":
+            raise ValueError("só há Contradição em Conversa com Fin e humano.")
+        if not str(contradicao.get("trechos", "")).strip():
+            raise ValueError("uma Contradição precisa dos trechos.")
+
+
+def _artigos_em_texto(artigos: list[dict]) -> str:
+    linhas = []
+    for artigo in artigos:
+        editado = f" (editado em {artigo['editado_em']})" if artigo.get("editado_em") else ""
+        linhas.append(f"{artigo['titulo']}{editado}: {artigo['link']}")
+    return "\n".join(linhas)
 
 
 def situacao(pasta: Path) -> dict:
@@ -166,73 +217,137 @@ def situacao(pasta: Path) -> dict:
     }
 
 
+def _linha_de_conversa(conversa: dict, resultado, dados: dict, data_execucao: str) -> dict:
+    verificacao = conversa["verificacao"]
+    contradicao = conversa["contradicao"]
+    justificativa = verificacao["justificativa"]
+    if contradicao["houve"] and verificacao["veredito"] != "Incorreta":
+        justificativa = (
+            f"Incorreta por Contradição. Pela Central de Ajuda, seria {verificacao['veredito']}: "
+            f"{justificativa}"
+        )
+    return {
+        "ID da Conversa": str(conversa["intercom_conversation_id"]),
+        "Link": conversa["link"],
+        "Tipo de Conversa": "Só Fin" if conversa["tipo_conversa"] == "so_fin" else "Fin e humano",
+        "Data da Execução": data_execucao,
+        "Versão da configuração": dados["versao"],
+        "Nota": None if resultado.nota is None else resultado.nota / 100,
+        "Aprovada": {True: "Sim", False: "Não", None: "Não pontuada"}[resultado.aprovada],
+        "Veredito": resultado.veredito,
+        "Justificativa do Veredito": justificativa,
+        "Artigos de referência": _artigos_em_texto(verificacao["artigos"]),
+        "Contradição": "Sim" if contradicao["houve"] else "Não",
+        "Trechos da Contradição": contradicao.get("trechos", "") if contradicao["houve"] else "",
+        "Por que foi sinalizada": conversa.get("justificativa_sinalizacao", ""),
+    }
+
+
+def _formatar(aba, cabecalho: list[str], larguras: dict[str, int]) -> None:
+    for celula in aba[1]:
+        celula.font = Font(bold=True)
+    for i, coluna in enumerate(cabecalho, start=1):
+        aba.column_dimensions[get_column_letter(i)].width = larguras.get(coluna, 60)
+    for linha in aba.iter_rows(min_row=2):
+        for celula in linha:
+            coluna = cabecalho[celula.column - 1]
+            if coluna == "Link" and celula.value:
+                celula.hyperlink = celula.value
+                celula.style = "Hyperlink"
+            elif coluna == "Nota":
+                celula.number_format = "0.0%"
+            if larguras.get(coluna, 60) >= 40:
+                celula.alignment = Alignment(wrap_text=True, vertical="top")
+    aba.freeze_panes = "B2"
+
+
+LARGURAS = {
+    "ID da Conversa": 18, "Link": 20, "Tipo de Conversa": 14, "Data da Execução": 17,
+    "Versão da configuração": 22, "Nota": 8, "Aprovada": 10, "Veredito": 20,
+    "Contradição": 12, "Veredito revisado": 20, "Causa": 28, "Revisor": 20,
+}
+
+
 def gerar_planilha(pasta: Path, destino: Path | None = None) -> tuple[Path, dict]:
     pasta = Path(pasta)
     dados = _ler(pasta)
     monitor, scorecard = carregar_monitor(Path(dados["monitor"]), Path(dados["raiz"]))
     julgadas = ler_julgamentos(pasta, scorecard)
     sinalizadas = [c for c in julgadas if c["sinalizada"]][: dados["alvo"]]
+    data_execucao = datetime.fromisoformat(dados["data_hora"]).strftime("%d/%m/%Y %H:%M")
 
     livro = Workbook()
-    aba = livro.active
-    aba.title = "Execuções"
-    cabecalho = [
-        "ID da Conversa",
-        "Link",
-        "Tipo de Conversa",
-        "Data da Execução",
-        "Versão da configuração",
-        "Nota",
-        "Aprovada",
-        "Por que foi sinalizada",
-    ]
-    for criterio in scorecard.criterios:
-        cabecalho += [f"{criterio.nome}: opção", f"{criterio.nome}: justificativa"]
-    aba.append(cabecalho)
-    for celula in aba[1]:
-        celula.font = Font(bold=True)
+    execucoes = livro.active
+    execucoes.title = "Execuções"
+    fila = livro.create_sheet("Fila de revisão")
 
-    data_execucao = datetime.fromisoformat(dados["data_hora"]).strftime("%d/%m/%Y %H:%M")
-    notas = []
+    colunas_criterios = []
+    for criterio in scorecard.criterios:
+        colunas_criterios += [f"{criterio.nome}: opção", f"{criterio.nome}: justificativa"]
+    linhas = []
+    resultados = []
     for conversa in sinalizadas:
         avaliacao = {c["criterio"]: c for c in conversa.get("criterios", [])}
-        resultado = calcular_nota(scorecard, {n: a["opcao"] for n, a in avaliacao.items()})
-        if resultado.nota is not None:
-            notas.append(resultado)
-        linha = [
-            str(conversa["intercom_conversation_id"]),
-            conversa["link"],
-            "Só Fin" if conversa["tipo_conversa"] == "so_fin" else "Fin e humano",
-            data_execucao,
-            dados["versao"],
-            None if resultado.nota is None else resultado.nota / 100,
-            {True: "Sim", False: "Não", None: "Não pontuada"}[resultado.aprovada],
-            conversa.get("justificativa_sinalizacao", ""),
-        ]
+        resultado = calcular_nota(
+            scorecard,
+            {n: a["opcao"] for n, a in avaliacao.items()},
+            veredito=conversa["verificacao"]["veredito"],
+            contradicao=conversa["contradicao"]["houve"],
+        )
+        resultados.append(resultado)
+        linha = _linha_de_conversa(conversa, resultado, dados, data_execucao)
         for criterio in scorecard.criterios:
-            linha += [avaliacao[criterio.nome]["opcao"], avaliacao[criterio.nome].get("justificativa", "")]
-        aba.append(linha)
-        atual = aba.max_row
-        aba.cell(atual, 2).hyperlink = conversa["link"]
-        aba.cell(atual, 2).style = "Hyperlink"
-        aba.cell(atual, 6).number_format = "0.0%"
+            linha[f"{criterio.nome}: opção"] = avaliacao[criterio.nome]["opcao"]
+            linha[f"{criterio.nome}: justificativa"] = avaliacao[criterio.nome].get("justificativa", "")
+        linhas.append(linha)
 
-    larguras = [18, 20, 14, 17, 22, 8, 10, 60] + [22, 60] * len(scorecard.criterios)
-    for i, largura in enumerate(larguras, start=1):
-        aba.column_dimensions[get_column_letter(i)].width = largura
-    aba.freeze_panes = "B2"
+    cabecalho = [
+        "ID da Conversa", "Link", "Tipo de Conversa", "Data da Execução", "Versão da configuração",
+        "Nota", "Aprovada", "Veredito", "Justificativa do Veredito", "Artigos de referência",
+        "Contradição", "Trechos da Contradição", "Por que foi sinalizada",
+    ] + colunas_criterios
+    execucoes.append(cabecalho)
+    for linha in linhas:
+        execucoes.append([linha[c] for c in cabecalho])
+    _formatar(execucoes, cabecalho, LARGURAS)
+
+    cabecalho_fila = [
+        "ID da Conversa", "Link", "Tipo de Conversa", "Nota", "Veredito", "Justificativa do Veredito",
+        "Artigos de referência", "Contradição", "Trechos da Contradição",
+        "Veredito revisado", "Causa", "Revisor",
+    ]
+    fila.append(cabecalho_fila)
+    na_fila = [l for l in linhas if l["Veredito"] in VEREDITOS_DA_FILA]
+    for linha in na_fila:
+        fila.append([linha.get(c, "") for c in cabecalho_fila])
+    _formatar(fila, cabecalho_fila, LARGURAS)
+    # A Fila não tem limite: toda Parcialmente correta e Incorreta entra, e as
+    # listas cobrem exatamente as linhas dela.
+    for coluna, opcoes in (("Veredito revisado", VEREDITOS), ("Causa", CAUSAS)):
+        if not na_fila:
+            break
+        letra = get_column_letter(cabecalho_fila.index(coluna) + 1)
+        lista = DataValidation(type="list", formula1='"' + ",".join(opcoes) + '"', allow_blank=True)
+        lista.error = "Escolha um valor da lista."
+        lista.showErrorMessage = True
+        fila.add_data_validation(lista)
+        lista.add(f"{letra}2:{letra}{len(na_fila) + 1}")
 
     destino = Path(destino) if destino else Path.cwd()
     arquivo = destino / f"{monitor.slug}-{dados['carimbo']}.xlsx"
     livro.save(arquivo)
 
+    pontuadas = [r for r in resultados if r.nota is not None]
     resumo = {
         "planilha": str(arquivo),
         "candidatas": dados.get("candidatas"),
         "julgadas": len(julgadas),
         "sinalizadas_na_planilha": len(sinalizadas),
-        "aprovadas": sum(1 for r in notas if r.aprovada),
-        "nota_media": round(sum(r.nota for r in notas) / len(notas), 1) if notas else None,
-        "zeradas_por_critico": sum(1 for r in notas if r.zerada_por),
+        "aprovadas": sum(1 for r in pontuadas if r.aprovada),
+        "nota_media": round(sum(r.nota for r in pontuadas) / len(pontuadas), 1) if pontuadas else None,
+        "zeradas_por_critico": sum(1 for r in pontuadas if r.zerada_por),
+        "vereditos": {v: sum(1 for r in resultados if r.veredito == v) for v in VEREDITOS},
+        "contradicoes": sum(1 for c in sinalizadas if c["contradicao"]["houve"]),
+        "fila_de_revisao": len(na_fila),
     }
     return arquivo, resumo

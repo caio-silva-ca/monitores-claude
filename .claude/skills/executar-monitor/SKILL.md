@@ -5,7 +5,7 @@ description: Executa um Monitor de monitores/ e grava a Planilha da Execução (
 
 # Executar Monitor
 
-Uma **Execução** roda um único Monitor: busca as Conversas candidatas no BigQuery, julga os Critérios de sinalização até juntar o alvo de Conversas sinalizadas (100, salvo pedido), pontua cada uma no Scorecard e grava `<monitor>-<data-hora>.xlsx` na pasta atual. Vocabulário: `GLOSSARY.md`. Ainda não há Verificação nem Fila de revisão (issue #4).
+Uma **Execução** roda um único Monitor: busca as Conversas candidatas no BigQuery, julga os Critérios de sinalização até juntar o alvo de Conversas sinalizadas (100, salvo pedido), faz a Verificação e a checagem de Contradição de cada uma, calcula a Nota no Scorecard e grava `<monitor>-<data-hora>.xlsx` na pasta atual, com as abas Execuções e Fila de revisão. Vocabulário: `GLOSSARY.md`.
 
 Rode os comandos da raiz do repositório. Se `python -m ferramentas` acusar módulo faltando, rode `python -m pip install --user -r requirements.txt`.
 
@@ -35,7 +35,7 @@ Se `totalRows` for 0, conte à pessoa que nenhuma Conversa passou pelos filtros 
 
 ## 3. Julgar em ondas
 
-Cada subagente julga um **lote** de 25 posições do resultado, que já vem em ordem aleatória. Dispare os lotes de uma onda numa mesma mensagem, com o tipo `general-purpose`, até 5 por onda. O prompt de cada um é:
+Cada subagente julga um **lote** de 15 posições do resultado, que já vem em ordem aleatória. Dispare os lotes de uma onda numa mesma mensagem, com o tipo `general-purpose`, até 5 por onda. O prompt de cada um é:
 
 ```
 Julgue um lote de uma Execução de Monitor. Siga .claude/skills/executar-monitor/julgar-lote.md.
@@ -47,7 +47,7 @@ location: <location>
 posicoes: <inicio> a <fim>   (fim exclusivo, no máximo <candidatas>)
 ```
 
-Na primeira onda, mande 4 lotes a partir da posição 0. Depois de cada onda, rode:
+Na primeira onda, mande 5 lotes a partir da posição 0. Depois de cada onda, rode:
 
 ```
 python -m ferramentas situacao <pasta>
@@ -65,4 +65,4 @@ Se a taxa for tão baixa que juntar o alvo exigiria mais de 1.000 Conversas julg
 python -m ferramentas planilha <pasta>
 ```
 
-Responda à pessoa com o caminho da planilha e os números do resumo: candidatas, julgadas, sinalizadas, aprovadas, Nota média e quantas o critério crítico zerou. Se a Execução terminou com menos sinalizadas que o alvo, diga que as candidatas acabaram. Cite Conversas só pelo `intercom_conversation_id`, porque as transcrições trazem nomes de clientes sem máscara.
+Responda à pessoa com o caminho da planilha e os números do resumo: candidatas, julgadas, sinalizadas, aprovadas, Nota média, quantas um critério crítico zerou, a contagem de cada Veredito, as Contradições e o tamanho da Fila de revisão. Se a Execução terminou com menos sinalizadas que o alvo, diga que as candidatas acabaram. Cite Conversas só pelo `intercom_conversation_id`, porque as transcrições trazem nomes de clientes sem máscara.

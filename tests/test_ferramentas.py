@@ -17,12 +17,14 @@ from ferramentas.configuracao import (
 )
 from ferramentas.consulta import montar_consulta
 from ferramentas.execucao import ErroDeExecucao, gerar_planilha, preparar, situacao
+from ferramentas.central import buscar, html_para_texto
 from ferramentas.nota import calcular_nota
 
 SCORECARD = """\
 ---
 nome: Exemplo
 limite_aprovacao: 80
+peso_veredito: 50
 criterios:
   - nome: A
     peso: 60
@@ -95,35 +97,65 @@ class TestNota(unittest.TestCase):
 
     def test_exemplo_do_fin_da_85(self):
         # 100×60 + 50×30 + 100×10 sobre 100 = 85%
-        resultado = calcular_nota(self.scorecard, {"A": "Sim", "B": "Parcial", "C": "Sim"})
+        # Sem cobertura deixa o Veredito fora da conta
+        resultado = calcular_nota(self.scorecard, {"A": "Sim", "B": "Parcial", "C": "Sim"}, "Sem cobertura")
         self.assertAlmostEqual(resultado.nota, 85.0)
         self.assertTrue(resultado.aprovada)
 
     def test_critico_reprovado_zera(self):
-        resultado = calcular_nota(self.scorecard, {"A": "Sim", "B": "Sim", "C": "Não"})
+        resultado = calcular_nota(self.scorecard, {"A": "Sim", "B": "Sim", "C": "Não"}, "Correta")
         self.assertEqual(resultado.nota, 0.0)
         self.assertFalse(resultado.aprovada)
         self.assertEqual(resultado.zerada_por, "C")
 
     def test_nao_pontuado_fica_fora_da_conta(self):
         # (0×60 + 100×10) / 70 = 14,3%
-        resultado = calcular_nota(self.scorecard, {"A": "Não", "B": "Não se aplica", "C": "Sim"})
+        resultado = calcular_nota(self.scorecard, {"A": "Não", "B": "Não se aplica", "C": "Sim"}, "Sem cobertura")
         self.assertAlmostEqual(resultado.nota, 1000 / 70)
         self.assertFalse(resultado.aprovada)
 
     def test_limite_de_aprovacao_e_inclusivo(self):
         texto = SCORECARD.replace("limite_aprovacao: 80", "limite_aprovacao: 85")
         scorecard = carregar_scorecard(self.repo.escrever("scorecards/outro.md", texto))
-        resultado = calcular_nota(scorecard, {"A": "Sim", "B": "Parcial", "C": "Sim"})
+        resultado = calcular_nota(scorecard, {"A": "Sim", "B": "Parcial", "C": "Sim"}, "Sem cobertura")
         self.assertTrue(resultado.aprovada)
 
     def test_opcao_inexistente_e_recusada(self):
         with self.assertRaises(ValueError):
-            calcular_nota(self.scorecard, {"A": "Talvez", "B": "Sim", "C": "Sim"})
+            calcular_nota(self.scorecard, {"A": "Talvez", "B": "Sim", "C": "Sim"}, "Correta")
 
     def test_criterio_faltando_e_recusado(self):
         with self.assertRaises(ValueError):
-            calcular_nota(self.scorecard, {"A": "Sim", "B": "Sim"})
+            calcular_nota(self.scorecard, {"A": "Sim", "B": "Sim"}, "Correta")
+
+    def test_veredito_correta_e_parcial_entram_com_peso_veredito(self):
+        escolhas = {"A": "Sim", "B": "Parcial", "C": "Sim"}
+        # (8500 + 100×50) / 150 = 90%
+        self.assertAlmostEqual(calcular_nota(self.scorecard, escolhas, "Correta").nota, 90.0)
+        # (8500 + 50×50) / 150 = 73,3%
+        resultado = calcular_nota(self.scorecard, escolhas, "Parcialmente correta")
+        self.assertAlmostEqual(resultado.nota, 11000 / 150)
+        self.assertFalse(resultado.aprovada)
+
+    def test_veredito_incorreta_zera(self):
+        resultado = calcular_nota(self.scorecard, {"A": "Sim", "B": "Sim", "C": "Sim"}, "Incorreta")
+        self.assertEqual(resultado.nota, 0.0)
+        self.assertEqual(resultado.zerada_por, "Veredito")
+        self.assertFalse(resultado.aprovada)
+
+    def test_contradicao_torna_incorreta_e_zera(self):
+        resultado = calcular_nota(self.scorecard, {"A": "Sim", "B": "Sim", "C": "Sim"}, "Correta", contradicao=True)
+        self.assertEqual(resultado.veredito, "Incorreta")
+        self.assertEqual(resultado.nota, 0.0)
+
+    def test_sem_cobertura_nao_e_incorreta(self):
+        resultado = calcular_nota(self.scorecard, {"A": "Sim", "B": "Sim", "C": "Sim"}, "Sem cobertura")
+        self.assertEqual(resultado.veredito, "Sem cobertura")
+        self.assertEqual(resultado.nota, 100.0)
+
+    def test_veredito_inexistente_e_recusado(self):
+        with self.assertRaises(ValueError):
+            calcular_nota(self.scorecard, {"A": "Sim", "B": "Sim", "C": "Sim"}, "Errada")
 
 
 class TestValidacao(unittest.TestCase):
@@ -197,6 +229,16 @@ class TestValidacao(unittest.TestCase):
         texto = SCORECARD.replace("## B\nDescrição de B.\n", "")
         self.assertIn('falta a descrição no corpo, numa seção "## B"', self.erros_do_scorecard(texto))
 
+    def test_peso_veredito_obrigatorio_de_0_a_100(self):
+        for linha in ("", "peso_veredito: 101\n"):
+            with self.subTest(linha=linha):
+                texto = SCORECARD.replace("peso_veredito: 50\n", linha)
+                self.assertIn("peso_veredito precisa ser um número de 0 a 100", self.erros_do_scorecard(texto))
+
+    def test_nome_veredito_e_reservado(self):
+        texto = SCORECARD.replace("  - nome: A\n", "  - nome: Veredito\n").replace("## A\n", "## Veredito\n")
+        self.assertIn("é reservado ao Veredito", self.erros_do_scorecard(texto))
+
     def test_limite_de_aprovacao_fora_de_0_a_100(self):
         texto = SCORECARD.replace("limite_aprovacao: 80", "limite_aprovacao: 120")
         self.assertIn("limite_aprovacao precisa ser um número de 0 a 100", self.erros_do_scorecard(texto))
@@ -261,12 +303,13 @@ class TestExecucao(unittest.TestCase):
         return preparar(self.monitor, alvo=alvo, destino=self.saida, agora=self.agora, raiz=self.repo.raiz)
 
     @staticmethod
-    def conversa(posicao, sinalizada, opcoes=("Sim", "Parcial", "Sim")):
+    def conversa(posicao, sinalizada, opcoes=("Sim", "Parcial", "Sim"), veredito="Correta",
+                 contradicao=False, tipo="so_fin"):
         conversa = {
             "posicao": posicao,
             "intercom_conversation_id": str(215000000000000 + posicao),
             "link": f"https://app.intercom.com/a/inbox/x4vo131o/inbox/conversation/{215000000000000 + posicao}",
-            "tipo_conversa": "so_fin",
+            "tipo_conversa": tipo,
             "sinalizada": sinalizada,
             "justificativa_sinalizacao": "motivo",
             "criterios": [],
@@ -276,6 +319,11 @@ class TestExecucao(unittest.TestCase):
                 {"criterio": nome, "opcao": opcao, "justificativa": f"porque {nome}"}
                 for nome, opcao in zip("ABC", opcoes)
             ]
+            artigos = [] if veredito == "Sem cobertura" else [
+                {"titulo": "Artigo X", "link": "https://ajuda.contaazul.com/hc/pt-br/articles/1", "editado_em": "2026-11-10"}
+            ]
+            conversa["verificacao"] = {"veredito": veredito, "justificativa": "conferido", "artigos": artigos}
+            conversa["contradicao"] = {"houve": contradicao, "trechos": "Fin: A. Humano: B." if contradicao else ""}
         return conversa
 
     def gravar_lote(self, pasta, nome, conversas):
@@ -315,40 +363,135 @@ class TestExecucao(unittest.TestCase):
         with self.assertRaises(ErroDeExecucao):
             situacao(pasta)
 
+    def test_lote_sem_verificacao_e_recusado(self):
+        pasta = self.preparar()
+        conversa = self.conversa(0, True)
+        del conversa["verificacao"]
+        self.gravar_lote(pasta, "lote-000.json", [conversa])
+        with self.assertRaises(ErroDeExecucao):
+            situacao(pasta)
+
+    def test_veredito_com_artigo_e_contradicao_coerentes(self):
+        casos = {
+            "veredito inexistente": self.conversa(0, True, veredito="Errada"),
+            "Incorreta sem Artigo": self.conversa(0, True, veredito="Incorreta"),
+            "Contradição em só Fin": self.conversa(0, True, contradicao=True),
+        }
+        casos["Incorreta sem Artigo"]["verificacao"]["artigos"] = []
+        for nome, conversa in casos.items():
+            with self.subTest(nome):
+                pasta = self.preparar()
+                self.gravar_lote(pasta, "lote-000.json", [conversa])
+                with self.assertRaises(ErroDeExecucao):
+                    situacao(pasta)
+                shutil.rmtree(pasta)
+
+    def planilha(self, conversas, alvo=100):
+        pasta = self.preparar(alvo=alvo)
+        self.gravar_lote(pasta, "lote-000.json", conversas)
+        arquivo, resumo = gerar_planilha(pasta, destino=self.saida)
+        livro = load_workbook(arquivo)
+        abas = {}
+        for nome in ("Execuções", "Fila de revisão"):
+            linhas = list(livro[nome].iter_rows(values_only=True))
+            abas[nome] = [dict(zip(linhas[0], l)) for l in linhas[1:]]
+        return arquivo, resumo, livro, abas
+
     def test_planilha_tem_uma_linha_por_conversa_sinalizada_ate_o_alvo(self):
-        pasta = self.preparar(alvo=2)
-        self.gravar_lote(
-            pasta,
-            "lote-000.json",
+        arquivo, resumo, livro, abas = self.planilha(
             [
-                self.conversa(2, True, ("Não", "Sim", "Sim")),
+                self.conversa(2, True, ("Não", "Sim", "Sim"), veredito="Sem cobertura"),
                 self.conversa(0, True),
                 self.conversa(1, False),
                 self.conversa(3, True, ("Sim", "Sim", "Não")),
             ],
+            alvo=2,
         )
-        arquivo, resumo = gerar_planilha(pasta, destino=self.saida)
         self.assertEqual(arquivo.name, "m-2026-12-04-1030.xlsx")
-        aba = load_workbook(arquivo)["Execuções"]
-        linhas = list(aba.iter_rows(values_only=True))
-        cabecalho = linhas[0]
+        cabecalho = [c.value for c in livro["Execuções"][1]]
         for coluna in ("ID da Conversa", "Link", "Data da Execução", "Versão da configuração",
-                       "Nota", "Aprovada", "A: opção", "A: justificativa", "C: justificativa"):
+                       "Nota", "Aprovada", "Veredito", "Justificativa do Veredito",
+                       "Artigos de referência", "Contradição", "Trechos da Contradição",
+                       "A: opção", "A: justificativa", "C: justificativa"):
             self.assertIn(coluna, cabecalho)
-        self.assertEqual(len(linhas), 3)  # cabeçalho + alvo de 2; a posição 3 fica de fora
-        primeira = dict(zip(cabecalho, linhas[1]))
+        linhas = abas["Execuções"]
+        self.assertEqual(len(linhas), 2)  # alvo de 2; a posição 3 fica de fora
+        primeira, segunda = linhas
         self.assertEqual(primeira["ID da Conversa"], "215000000000000")
-        self.assertAlmostEqual(primeira["Nota"], 0.85)
+        self.assertAlmostEqual(primeira["Nota"], 0.9)  # (8500 + 100×50) / 150
         self.assertEqual(primeira["Aprovada"], "Sim")
+        self.assertEqual(primeira["Veredito"], "Correta")
+        self.assertIn("Artigo X (editado em 2026-11-10): https://", primeira["Artigos de referência"])
+        self.assertEqual(primeira["Contradição"], "Não")
         self.assertEqual(primeira["Data da Execução"], "04/12/2026 10:30")
         self.assertEqual(primeira["Versão da configuração"], "não versionada")
         self.assertEqual(primeira["B: opção"], "Parcial")
-        segunda = dict(zip(cabecalho, linhas[2]))
         self.assertEqual(segunda["ID da Conversa"], "215000000000002")
-        self.assertAlmostEqual(segunda["Nota"], 0.4)  # (0×60 + 100×30 + 100×10) / 100
-        self.assertEqual(segunda["Aprovada"], "Não")
+        self.assertAlmostEqual(segunda["Nota"], 0.4)  # Sem cobertura fica fora: (0×60 + 100×30 + 100×10) / 100
+        self.assertEqual(segunda["Veredito"], "Sem cobertura")
         self.assertEqual(resumo["julgadas"], 4)
         self.assertEqual(resumo["sinalizadas_na_planilha"], 2)
+
+    def test_contradicao_vira_incorreta_com_nota_zero(self):
+        _, resumo, _, abas = self.planilha([self.conversa(0, True, contradicao=True, tipo="fin_e_humano")])
+        linha = abas["Execuções"][0]
+        self.assertEqual(linha["Veredito"], "Incorreta")
+        self.assertEqual(linha["Nota"], 0)
+        self.assertEqual(linha["Contradição"], "Sim")
+        self.assertEqual(linha["Trechos da Contradição"], "Fin: A. Humano: B.")
+        self.assertTrue(linha["Justificativa do Veredito"].startswith("Incorreta por Contradição. Pela Central de Ajuda, seria Correta"))
+        self.assertEqual(resumo["contradicoes"], 1)
+
+    def test_fila_de_revisao_so_com_parcial_e_incorreta(self):
+        _, resumo, livro, abas = self.planilha([
+            self.conversa(0, True, veredito="Correta"),
+            self.conversa(1, True, veredito="Parcialmente correta"),
+            self.conversa(2, True, veredito="Incorreta"),
+            self.conversa(3, True, veredito="Sem cobertura"),
+            self.conversa(4, True, contradicao=True, tipo="fin_e_humano"),
+        ])
+        fila = abas["Fila de revisão"]
+        self.assertEqual([l["ID da Conversa"][-1] for l in fila], ["1", "2", "4"])
+        self.assertEqual({l["Veredito"] for l in fila}, {"Parcialmente correta", "Incorreta"})
+        for coluna in ("Veredito revisado", "Causa", "Revisor"):
+            self.assertIn(coluna, fila[0])
+        self.assertEqual(resumo["fila_de_revisao"], 3)
+        listas = {v.formula1: str(v.sqref) for v in livro["Fila de revisão"].data_validations.dataValidation}
+        self.assertEqual(
+            listas['"Artigo desatualizado,Artigo faltando,Fin interpretou mal o artigo,'
+                   'Humano contradisse o Fin,Verificação errou,Outro"'],
+            "K2:K4",
+        )
+        self.assertEqual(listas['"Correta,Parcialmente correta,Incorreta,Sem cobertura"'], "J2:J4")
+
+    def test_fila_de_revisao_sem_limite(self):
+        conversas = [self.conversa(i, True, veredito="Incorreta") for i in range(1200)]
+        _, resumo, livro, abas = self.planilha(conversas, alvo=1200)
+        self.assertEqual(len(abas["Fila de revisão"]), 1200)
+        self.assertEqual(resumo["fila_de_revisao"], 1200)
+        faixas = {str(v.sqref) for v in livro["Fila de revisão"].data_validations.dataValidation}
+        self.assertEqual(faixas, {"J2:J1201", "K2:K1201"})
+
+
+class TestCentral(unittest.TestCase):
+    def test_html_para_texto(self):
+        html = "<zd-summary-block><p>Resumo&nbsp;aqui.</p></zd-summary-block><h3>Passos</h3><ol><li>Abra</li><li>Clique</li></ol>"
+        self.assertEqual(html_para_texto(html), "Resumo aqui.\n\nPassos\n\n- Abra\n\n- Clique")
+
+    def test_buscar_monta_a_consulta_e_ignora_rascunhos(self):
+        chamadas = []
+
+        def falso(url):
+            chamadas.append(url)
+            return {"results": [
+                {"id": 1, "title": "T1", "html_url": "u1", "edited_at": "2026-11-10T19:16:27Z", "snippet": "<em>x</em> y"},
+                {"id": 2, "title": "T2", "html_url": "u2", "draft": True},
+            ]}
+
+        resultado = buscar("lançamento não aparece", 2, baixar=falso)
+        self.assertIn("locale=pt-br", chamadas[0])
+        self.assertIn("query=lan%C3%A7amento", chamadas[0])
+        self.assertEqual(resultado, [{"id": 1, "titulo": "T1", "link": "u1", "editado_em": "2026-11-10", "trecho": "x y"}])
 
 
 class TestGitignore(unittest.TestCase):

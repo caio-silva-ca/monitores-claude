@@ -4,7 +4,7 @@ Avaliação da qualidade das **Conversas** atendidas pelo **Fin** no Intercom. �
 
 Os Monitores funcionam como os do Fin: selecionam Conversas por filtros e **Critérios de sinalização** e dão uma **Nota** a cada uma com um **Scorecard**. Há uma melhoria principal: toda Conversa avaliada passa por uma **Verificação**, que confere se as respostas do Fin estão corretas segundo a [Central de Ajuda](https://ajuda.contaazul.com/hc/pt-br) e mostra os **Artigos de referência** usados.
 
-> **Status:** em construção. O desenho está fechado ([spec #1](https://github.com/caio-silva-ca/monitores-claude/issues/1)) e a base de dados já está levantada e validada ([#2](https://github.com/caio-silva-ca/monitores-claude/issues/2) e [#6](https://github.com/caio-silva-ca/monitores-claude/issues/6)). A skill de Execução existe, ainda sem Verificação ([#3](https://github.com/caio-silva-ca/monitores-claude/issues/3)); a próxima etapa é a Verificação ([#4](https://github.com/caio-silva-ca/monitores-claude/issues/4)). Veja [Andamento](#andamento).
+> **Status:** em construção. O desenho está fechado ([spec #1](https://github.com/caio-silva-ca/monitores-claude/issues/1)) e a base de dados já está levantada e validada ([#2](https://github.com/caio-silva-ca/monitores-claude/issues/2) e [#6](https://github.com/caio-silva-ca/monitores-claude/issues/6)). A skill de Execução já faz a Verificação, a Contradição e a Fila de revisão ([#3](https://github.com/caio-silva-ca/monitores-claude/issues/3) e [#4](https://github.com/caio-silva-ca/monitores-claude/issues/4)); a próxima etapa são as skills de testar e de criar/editar ([#5](https://github.com/caio-silva-ca/monitores-claude/issues/5)). Veja [Andamento](#andamento).
 
 ## Em resumo
 
@@ -44,20 +44,21 @@ Cada Execução é independente: não reaproveita nada de Execuções anteriores
 |---|---|---|
 | Criar/editar | Entrevista a pessoa, grava o Monitor e o Scorecard em Markdown, roda o teste e abre um PR. A configuração só vale depois do merge. | planejada (#5) |
 | Testar | Roda o Monitor em cerca de 10 Conversas sorteadas, ou em IDs informados. Não grava nada. Você marca cada resultado como certo ou errado e recebe sugestões de redação. | planejada (#5) |
-| Executar | Roda um Monitor `ativo` e gera a planilha da Execução. Peça "execute o Monitor lancamentos-nao-aparecem". | pronta, sem Verificação (#3) |
+| Executar | Roda um Monitor `ativo` e gera a planilha da Execução. Peça "execute o Monitor lancamentos-nao-aparecem". | pronta (#3, #4) |
 
 ## Estrutura
 
 ```
 GLOSSARY.md                      vocabulário do domínio: leia antes de mexer em qualquer coisa
 docs/conversas-no-bigquery.md    Conversas no BigQuery: query de referência e validações
+docs/conversas-de-referencia.md  Conversas com resultado esperado, para conferir a Verificação
 docs/adr/                        decisões de arquitetura
 docs/agents/                     configuração das skills de engenharia (issues, labels, docs)
 .github/copilot-instructions.md  instruções para o Copilot trabalhar no repositório
 .claude/skills/executar-monitor/ skill de Execução e instruções dos subagentes que julgam as Conversas
 monitores/                       configurações dos Monitores
 scorecards/                      configurações dos Scorecards
-ferramentas/                     validação, Nota, consulta e planilha (python -m ferramentas)
+ferramentas/                     validação, Nota, consulta, busca na Central de Ajuda e planilha (python -m ferramentas)
 tests/                           testes (python -m unittest)
 ```
 
@@ -81,6 +82,7 @@ Markdown com frontmatter, em `scorecards/<slug>.md`. O corpo traz uma seção `#
 ```yaml
 nome: Atendimento do Fin
 limite_aprovacao: 70
+peso_veredito: 50           # peso do Veredito da Verificação na Nota, de 0 a 100
 criterios:
   - nome: Clareza
     peso: 10                # de 0 a 100, relativo aos outros
@@ -91,7 +93,7 @@ criterios:
       - {rotulo: Não se aplica, valor: nao_pontuado}
 ```
 
-A Nota é a média das opções ponderada pelos pesos, sem os critérios não pontuados; 100×60 + 50×30 + 100×10 sobre 100 dá 85%. Para conferir os arquivos, rode `python -m ferramentas validar`.
+A Nota é a média das opções ponderada pelos pesos, sem os critérios não pontuados; 100×60 + 50×30 + 100×10 sobre 100 dá 85%. O Veredito entra como mais um critério crítico, com o peso `peso_veredito`: Correta vale 100%, Parcialmente correta 50%, Incorreta zera a Nota e Sem cobertura fica fora da conta. Com Contradição, o Veredito é Incorreta. Para conferir os arquivos, rode `python -m ferramentas validar`.
 
 ## Pré-requisitos
 
@@ -128,7 +130,7 @@ A ordem é esta, e cada issue depende da anterior:
 1. ✅ [#2](https://github.com/caio-silva-ca/monitores-claude/issues/2): levantar a tabela de Conversas no BigQuery e fechar os filtros estruturados.
    - ✅ [#6](https://github.com/caio-silva-ca/monitores-claude/issues/6): tirar do sorteio as Conversas sem conteúdo. Na amostra de 100, elas caíram de cerca de 10 para 4; os casos que restam estão documentados como limitações conhecidas.
 2. ✅ [#3](https://github.com/caio-silva-ca/monitores-claude/issues/3): Execução de ponta a ponta, com Monitor e Scorecard em Markdown, sinalização, Nota e .xlsx.
-3. [#4](https://github.com/caio-silva-ca/monitores-claude/issues/4): Verificação na Central de Ajuda, Contradição e Fila de revisão.
+3. ✅ [#4](https://github.com/caio-silva-ca/monitores-claude/issues/4): Verificação na Central de Ajuda, Contradição e Fila de revisão.
 4. [#5](https://github.com/caio-silva-ca/monitores-claude/issues/5): skills de testar e de criar/editar.
 
 Para implementar uma issue, abra uma sessão do Claude Code nesta pasta e peça:
