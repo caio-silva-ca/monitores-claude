@@ -12,7 +12,7 @@ Tudo acontece numa conversa com o Claude, sem tela nova e sem programação:
 
 1. **Criar um Monitor.** Você diz o que quer acompanhar, por exemplo "conversas sobre nota fiscal". O Claude faz uma entrevista e monta o Monitor: os critérios, escritos em português, que decidem quais Conversas entram, e a régua (Scorecard) com que elas são avaliadas. Dá para reaproveitar uma régua que já existe.
 2. **Testar antes de usar.** O Claude roda o Monitor em 10 Conversas sinalizadas e 5 não sinalizadas, ou nas Conversas que você indicar, e mostra o resultado de cada uma. Você marca o que ficou certo ou errado, e ele mostra a taxa de acerto e sugere uma redação melhor para os critérios. O teste não gera planilha.
-3. **Rodar quando quiser.** O Claude sorteia Conversas do último mês e usa a IA para julgar os critérios até juntar 100 que se encaixam no Monitor. Antes, filtros simples e sem IA (assunto, subcategoria, resolução do Fin, tags) já reduzem a lista, e as Conversas em que o cliente não perguntou nada ficam de fora.
+3. **Rodar quando quiser.** O Claude sorteia Conversas do último mês e usa a IA para julgar os critérios até juntar 100 que se encaixam no Monitor. Antes, filtros simples e sem IA (assunto, subcategoria, resolução do Fin, tags, palavras nas mensagens do cliente) já reduzem a lista, e as Conversas em que o cliente não perguntou nada ficam de fora.
 4. **Receber a planilha.** Cada rodada gera uma planilha com a Nota de cada Conversa, se o Fin respondeu certo segundo a Central de Ajuda (com o artigo e o motivo), se um atendente humano contradisse o Fin e uma aba só com os casos que precisam de revisão humana.
 
 ## Como funciona
@@ -93,7 +93,10 @@ atendente: qualquer             # so_fin, fin_e_humano ou qualquer
 status: ativo                   # ativo ou arquivado
 filtros:                        # opcionais; cada um aceita uma lista de valores
   assunto: [Financeiro]         # também: subcategoria, resolucao_fin, tags
+  texto: [duplic, em dobro]     # expressões regulares buscadas nas mensagens do cliente, sem diferenciar maiúsculas
 ```
+
+Uma Conversa passa quando atende a todos os filtros. Dentro de um filtro, basta um dos valores.
 
 ### Scorecard
 

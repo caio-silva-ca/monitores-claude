@@ -17,7 +17,7 @@ RAIZ = Path(__file__).resolve().parent.parent
 
 ATENDENTES = ("so_fin", "fin_e_humano", "qualquer")
 STATUS = ("ativo", "arquivado")
-FILTROS = ("tags", "assunto", "subcategoria", "resolucao_fin")
+FILTROS = ("tags", "assunto", "subcategoria", "resolucao_fin", "texto")
 NAO_PONTUADO = "nao_pontuado"
 
 # Veredito da Verificação: entra em todo Scorecard como critério crítico implícito (ADR-0002)
@@ -275,6 +275,12 @@ def carregar_monitor(caminho: Path, raiz: Path = RAIZ) -> tuple[Monitor, Scoreca
             erros.append(f"{nome_arquivo}: filtro desconhecido: {chave}. Use um de: {', '.join(FILTROS)}.")
         elif not isinstance(valores, list) or not all(_texto(v) for v in valores):
             erros.append(f"{nome_arquivo}: o filtro {chave} precisa ser uma lista de textos.")
+        elif chave == "texto":
+            for valor in valores:
+                try:
+                    re.compile(valor)
+                except re.error as erro:
+                    erros.append(f"{nome_arquivo}: filtro texto: expressão inválida {valor!r}: {erro}.")
 
     if not corpo.strip():
         erros.append(f"{nome_arquivo}: faltam os Critérios de sinalização no corpo.")
