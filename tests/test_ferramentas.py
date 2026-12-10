@@ -210,6 +210,10 @@ class TestValidacao(unittest.TestCase):
         erros = self.erros_do_monitor(MONITOR.replace("  assunto:", "  canal: [Chat]\n  assunto:"))
         self.assertIn("filtro desconhecido: canal", erros)
 
+    def test_filtro_texto_com_expressao_invalida(self):
+        erros = self.erros_do_monitor(MONITOR.replace("  assunto:", "  texto: [\"dupl(ic\"]\n  assunto:"))
+        self.assertIn("filtro texto: expressão inválida", erros)
+
     def test_monitor_sem_criterios_de_sinalizacao(self):
         erros = self.erros_do_monitor(MONITOR.replace("Sinalize quando o cliente falar de exemplo.\n", ""))
         self.assertIn("faltam os Critérios de sinalização", erros)
@@ -304,6 +308,27 @@ class TestConsulta(unittest.TestCase):
         self.assertIn("COALESCE(NOT t.tem_humano, FALSE) AND COALESCE(a.subjects IN ('Financeiro'), FALSE)", sql)
         self.assertIn("AS passa_filtros", sql)
         self.assertNotIn("\n  AND a.subjects IN", sql)  # os filtros não cortam no teste por IDs
+
+    def test_filtro_texto_procura_nas_mensagens_do_cliente(self):
+        self.assertNotIn("texto_cliente", self.consulta())
+        sql = self.consulta(MONITOR.replace("  assunto:", "  texto: [duplic, \"n[aã]o reconhe\"]\n  assunto:"))
+        self.assertIn("texto_cliente AS (", sql)
+        self.assertIn("WHERE autor_tipo = 'user'", sql)
+        self.assertIn("REGEXP_CONTAINS(corpo, '(?i)(?:duplic)|(?:n[aã]o reconhe)')", sql)
+        self.assertLess(sql.index("texto_cliente AS ("), sql.index("atributos AS ("))
+        self.assertIn(
+            "AND t.intercom_conversation_id IN (SELECT intercom_conversation_id FROM texto_cliente)", sql
+        )
+
+    def test_filtro_texto_no_teste_por_ids_entra_em_passa_filtros(self):
+        texto = MONITOR.replace("  assunto:", "  texto: [duplic]\n  assunto:")
+        monitor, _ = carregar_monitor(self.repo.escrever("monitores/m.md", texto), self.repo.raiz)
+        sql = montar_consulta(monitor, self.repo.raiz, ids=["215477102876811"])
+        self.assertIn("texto_cliente AS (", sql)
+        self.assertIn(
+            "COALESCE(t.intercom_conversation_id IN (SELECT intercom_conversation_id FROM texto_cliente), FALSE)",
+            sql,
+        )
 
     def test_consulta_dos_filtros_com_tema(self):
         sem_tema = consulta_dos_filtros()

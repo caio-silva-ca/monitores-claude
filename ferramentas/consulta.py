@@ -7,7 +7,9 @@ para a Execução, sem reescrever o que ela já resolve:
 - troca o DECLARE pela data escrita na query, porque o conector do BigQuery
   aceita só SELECT;
 - traz assunto, subcategoria e resolução do Fin para os filtros estruturados;
-- aplica os filtros estruturados e o tipo de Atendente do Monitor;
+- aplica os filtros estruturados e o tipo de Atendente do Monitor; o filtro
+  texto procura expressões regulares, sem diferenciar maiúsculas, nas
+  mensagens do cliente;
 - tira o LIMIT 100, porque a sinalização pode precisar de mais candidatas;
 - corta transcrições muito longas, para cada uma caber numa chamada.
 
@@ -84,7 +86,32 @@ def _expressoes(monitor: Monitor) -> list[tuple[str, str]]:
             f"WHERE tag IN ({_lista(tags)}))",
             "",
         ))
+    if monitor.filtros.get("texto"):
+        expressoes.append((
+            "t.intercom_conversation_id IN (SELECT intercom_conversation_id FROM texto_cliente)",
+            "Texto do cliente",
+        ))
     return expressoes
+
+
+def expressao_de_texto(termos: list[str]) -> str:
+    """Os termos do filtro texto como uma expressão regular sem diferenciar maiúsculas."""
+    return "(?i)" + "|".join(f"(?:{t})" for t in termos)
+
+
+def _cte_texto(monitor: Monitor) -> str:
+    termos = monitor.filtros.get("texto")
+    if not termos:
+        return ""
+    return (
+        "texto_cliente AS (\n"
+        "  -- filtro texto: alguma mensagem do cliente tem um dos termos\n"
+        "  SELECT DISTINCT intercom_conversation_id\n"
+        "  FROM partes\n"
+        "  WHERE autor_tipo = 'user'\n"
+        f"    AND REGEXP_CONTAINS(corpo, {literal(expressao_de_texto(termos))})\n"
+        "),\n"
+    )
 
 
 def condicoes(monitor: Monitor) -> list[str]:
@@ -115,6 +142,9 @@ def montar_consulta(monitor: Monitor, raiz: Path = RAIZ, ids: list[str] | None =
         "SELECT intercom_conversation_id, ai_agent_participated, tags,\n"
         "    subjects, subcategory, fin_ai_agent_resolution_state\n",
     )
+    cte_texto = _cte_texto(monitor)
+    if cte_texto:
+        sql = _trocar(sql, "atributos AS (", cte_texto + "atributos AS (")
     if ids:
         # um NULL (assunto vazio, por exemplo) conta como não passar
         filtros = " AND ".join(f"COALESCE({e}, FALSE)" for e, _ in _expressoes(monitor)) or "TRUE"
